@@ -1,3 +1,8 @@
+bash
+
+cat /mnt/user-data/outputs/rittenplanner.jsx
+Output
+
 import { useState, useRef } from "react";
 import * as XLSX from "xlsx";
 
@@ -70,7 +75,9 @@ function parseXLSX(wb) {
       const afk = AFKORT[school]||school;
       const std = STD_VERVOER.find(r=>r.school===afk&&r.loc===loc);
       const tijdOverride = ["Regenboog","Springplank"].includes(afk)?"14:30":null;
-      kids.push({id:Math.random(),naam:c1,school,afk,loc,tijd:tijdOverride||c3||"14:00",vervoer:std?std.v:"bus"});
+      // "zelf" wordt nooit automatisch toegewezen — altijd handmatig via de Z-knop
+      const vervoer = std ? (std.v === "zelf" ? "fiets" : std.v) : "bus";
+      kids.push({id:Math.random(),naam:c1,school,afk,loc,tijd:tijdOverride||c3||"14:00",vervoer});
     }
   }
   return kids;
@@ -203,13 +210,14 @@ export default function App() {
     {id:5,naam:"Marc"},{id:6,naam:"Joyce"},{id:7,naam:"Sem"},{id:8,naam:"Nikita"},
     {id:9,naam:"Janine"},{id:10,naam:"Natascha"},{id:11,naam:"Marijke"},{id:12,naam:"Nynke"},
     {id:13,naam:"Ilse B."},{id:14,naam:"Axinja"},{id:15,naam:"Zoya"},{id:16,naam:"Ziggy"},
-    {id:17,naam:"Mettari"},{id:18,naam:"Sven"},
+    {id:17,naam:"Mettari"},{id:18,naam:"Sven"},{id:19,naam:"Harry Jan"},{id:20,naam:"Carlijn"},{id:21,naam:"Emma"},
   ]);
   const [aanwezig,setAanwezig] = useState({});
   const [chauf,setChauf]       = useState({});
   const [begel,setBegel]       = useState({});
   const [begel2,setBegel2]     = useState({});
-  const [actBegel,setActBegel] = useState({});
+  const [actBegel,setActBegel]     = useState({});
+  const [actUit,setActUit]         = useState({});  // {dag: Set van act.id's die uitgeschakeld zijn}
   const [samen,setSamen]       = useState({});
   const [maxBus,setMaxBus]     = useState({});
   const [bijz,setBijz]         = useState("");
@@ -262,7 +270,7 @@ export default function App() {
   // Chauffeurs
   const getChauf  = id => { const pid=chauf[dag]?.[id]; return pers.find(p=>p.id===pid)||null; };
   const setChaufId= (id,pid) => setChauf(p=>({...p,[dag]:{...(p[dag]||{}),[id]:pid||null}}));
-  const bezet     = id => new Set(Object.entries(chauf[dag]||{}).filter(([k])=>k!==id).map(([,v])=>v));
+  const bezet     = id => new Set(); // Chauffeurs mogen meerdere ritten rijden (pendelen)
 
   // Begeleiders
   const getBegel  = id => { const pid=begel[dag]?.[id]; return pers.find(p=>p.id===pid)||null; };
@@ -527,7 +535,7 @@ export default function App() {
                           <select value={chauf[dag]?.[rit.id]||""} onChange={e=>setChaufId(rit.id,e.target.value?Number(e.target.value):null)}
                             style={{fontSize:12,border:"none",borderRadius:5,padding:"2px 6px",fontFamily:"inherit",background:"rgba(255,255,255,0.9)",color:"#111827"}}>
                             <option value="">— Chauffeur —</option>
-                            {beschikbaar.map(p=><option key={p.id} value={p.id} disabled={bz.has(p.id)}>{p.naam}{bz.has(p.id)?" ✗":""}</option>)}
+                            {beschikbaar.map(p=><option key={p.id} value={p.id}>{p.naam}</option>)}
                           </select>
                           {c&&<span style={{fontSize:11,fontWeight:"bold",background:"rgba(255,255,255,0.2)",borderRadius:4,padding:"1px 6px"}}>✓ {c.naam}</span>}
                           <select onChange={e=>{if(!e.target.value)return;voegSamen(rit.id,e.target.value);e.target.value="";}} defaultValue=""
@@ -648,11 +656,15 @@ export default function App() {
                                     {gr.kids.filter(k=>k.tijd===tijd).map(k=>{
                                       const L=LOCATIES[k.loc];
                                       return(
-                                        <div key={k.id} style={{display:"inline-flex",alignItems:"center",gap:3,background:k.vervoer==="zelf"?"#6b7280":L?.kleur,color:k.vervoer==="zelf"?"#fff":L?.tekstKleur,border:"1px solid "+(L?.border||"#ccc"),borderRadius:5,padding:"2px 7px",fontSize:12,fontWeight:"bold"}}>
+                                        <div key={k.id} style={{display:"inline-flex",alignItems:"center",gap:3,background:L?.kleur,color:L?.tekstKleur,border:"2px solid "+(k.vervoer==="zelf"?"#16a34a":L?.border||"#ccc"),borderRadius:5,padding:"2px 7px",fontSize:12,fontWeight:"bold"}}>
                                           {kortNaam(k.naam)}
-                                          {k.vervoer==="zelf"&&<span style={{fontSize:9,opacity:0.8}}>(Z)</span>}
                                           <span style={{fontSize:9,opacity:0.7,fontWeight:"normal"}}>{k.loc}</span>
-                                          <button onClick={()=>setV(k.id,k.vervoer==="zelf"?"fiets":"zelf")} style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 3px",cursor:"pointer",fontSize:9}}>{k.vervoer==="zelf"?"↩":"Z"}</button>
+                                          <button 
+                                            onClick={()=>setV(k.id,k.vervoer==="zelf"?"fiets":"zelf")}
+                                            title={k.vervoer==="zelf"?"Zelfstandig — klik om te verwijderen":"Klik om zelfstandig te markeren"}
+                                            style={{background:k.vervoer==="zelf"?"#16a34a":"transparent",border:"1px solid "+(k.vervoer==="zelf"?"#16a34a":"rgba(255,255,255,0.5)"),color:"#fff",borderRadius:3,padding:"0 5px",cursor:"pointer",fontSize:8,fontFamily:"inherit",lineHeight:1.5}}>
+                                            {k.vervoer==="zelf"?"✓ Zelf":"□ Zelf"}
+                                          </button>
                                           <button onClick={()=>setV(k.id,"bus")} style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 3px",cursor:"pointer",fontSize:9}}>🚐</button>
                                         </div>
                                       );
@@ -671,13 +683,13 @@ export default function App() {
                 {/* Activiteiten op rittenlijst */}
                 {activiteiten.length>0&&(
                   <div style={{background:"#fff",border:"1px solid #e5e7eb",borderRadius:12,overflow:"hidden",marginBottom:8}}>
-                    <div style={{background:"#374151",color:"#fff",padding:"10px 16px",fontWeight:"bold",fontSize:14}}>⚽ Activiteiten — {DAYS[dag]}</div>
-                    {activiteiten.map(act=>{
+                    <div style={{background:"#374151",color:"#fff",padding:"10px 16px",fontWeight:"bold",fontSize:14,display:"flex",justifyContent:"space-between",alignItems:"center"}}><span>⚽ Activiteiten — {DAYS[dag]}</span><span style={{fontSize:11,fontWeight:"normal",opacity:0.7}}>{activiteiten.filter(a=>!isUit(a.id)).length}/{activiteiten.length} actief</span></div>
+                    {activiteiten.filter(act=>!isUit(act.id)).map(act=>{
                       const brId=actBegel[dag]?.["brenger_"+act.id];
                       const brenger=brId&&brId!=="zelf"?pers.find(p=>p.id===Number(brId))||null:null;
                       const isZelf=brId==="zelf";
                       return(
-                        <div key={act.id} style={{display:"grid",gridTemplateColumns:"110px 90px 1fr 180px",gap:10,padding:"8px 16px",borderTop:"1px solid #f3f4f6",alignItems:"start",fontSize:12}}>
+                        <div key={act.id} style={{display:"grid",gridTemplateColumns:"110px 90px 1fr 180px 28px",gap:10,padding:"8px 16px",borderTop:"1px solid #f3f4f6",alignItems:"start",fontSize:12}}>
                           <div><div style={{fontWeight:"bold",color:"#111827"}}>{act.naam}</div><div style={{color:"#9ca3af",fontSize:10}}>{act.locatie}</div></div>
                           <div><div style={{fontWeight:"bold",color:"#374151"}}>↗ {act.vertrek}</div>{act.start&&<div style={{color:"#9ca3af",fontSize:10}}>{act.start}{act.eind?"–"+act.eind:""}</div>}</div>
                           <div style={{color:"#6b7280"}}>{act.kinderen.split(",").map(n=>kortNaam(n.trim())).join(", ")}{act.opmerking&&<div style={{fontSize:10,color:"#9ca3af",fontStyle:"italic",marginTop:2}}>{act.opmerking}</div>}</div>
@@ -691,6 +703,8 @@ export default function App() {
                             {isZelf&&<span style={{fontSize:11,color:"#7c3aed",fontWeight:"bold"}}>✌ Zelfstandig</span>}
                             {brenger&&<span style={{fontSize:11,color:"#16a34a",fontWeight:"bold"}}>✓ {brenger.naam}</span>}
                           </div>
+                          <button onClick={()=>togUit(act.id)} title="Niet vandaag"
+                            style={{background:"none",border:"1px solid #e5e7eb",borderRadius:5,cursor:"pointer",fontSize:13,color:"#9ca3af",padding:"2px 6px",alignSelf:"center"}}>✕</button>
                         </div>
                       );
                     })}
@@ -706,6 +720,25 @@ export default function App() {
           <div>
             <h2 style={{fontWeight:"bold",fontSize:18,margin:"0 0 4px"}}>Activiteiten</h2>
             <p style={{color:"#6b7280",fontSize:13,margin:"0 0 16px"}}>Vaste sportactiviteiten — stel eenmalig in, wijs per dag een brenger toe op de rittenlijst.</p>
+            {/* Uitgeschakelde activiteiten voor vandaag */}
+            {activiteiten.some(a=>isUit(a.id))&&(
+              <div style={{background:"#fff",border:"1px solid #fca5a5",borderRadius:12,overflow:"hidden",marginBottom:12}}>
+                <div style={{background:"#fef2f2",padding:"8px 16px",fontWeight:"bold",fontSize:13,color:"#dc2626",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <span>Niet actief vandaag ({DAYS[dag]})</span>
+                  <span style={{fontSize:11,fontWeight:"normal",color:"#9ca3af"}}>Klik ↩ om weer toe te voegen</span>
+                </div>
+                {activiteiten.filter(a=>isUit(a.id)).map((act,i)=>(
+                  <div key={act.id} style={{display:"flex",alignItems:"center",gap:12,padding:"8px 16px",borderTop:i>0?"1px solid #fee2e2":"none",fontSize:12,color:"#9ca3af"}}>
+                    <span style={{flex:1}}>{act.naam} — {act.locatie}</span>
+                    <button onClick={()=>togUit(act.id)}
+                      style={{background:"#16a34a",border:"none",color:"#fff",borderRadius:5,cursor:"pointer",fontSize:12,padding:"3px 10px",fontFamily:"inherit"}}>
+                      ↩ Toevoegen
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <div style={{background:"#fff",border:"1px solid #e5e7eb",borderRadius:12,overflow:"hidden",marginBottom:16}}>
               <div style={{background:"#374151",color:"#fff",padding:"10px 16px",fontWeight:"bold",fontSize:14,display:"flex",justifyContent:"space-between"}}>
                 <span>Alle activiteiten</span>
