@@ -1,8 +1,3 @@
-bash
-
-cat /mnt/user-data/outputs/rittenplanner.jsx
-Output
-
 import { useState, useRef } from "react";
 import * as XLSX from "xlsx";
 
