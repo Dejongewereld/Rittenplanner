@@ -253,11 +253,17 @@ export default function App() {
     setImpSt("laden");
     const r=new FileReader();
     r.onload=ev=>{
-      try{const wb=XLSX.read(ev.target.result,{type:"array"});const k=parseXLSX(wb);
+      try{
+        const wb=XLSX.read(new Uint8Array(ev.target.result),{type:"array"});
+        const k=parseXLSX(wb);
         if(!k.length){setImpSt("leeg");return;}
         setKdPD(p=>({...p,[dag]:k}));setImpSt({n:k.length});setTab("ritten");
-      }catch{setImpSt("fout");}
+      }catch(err){
+        console.error("Import fout:",err);
+        setImpSt("fout");
+      }
     };
+    r.onerror=()=>setImpSt("fout");
     r.readAsArrayBuffer(f); e.target.value="";
   }
   const setV = (id,v) => setKdPD(p=>({...p,[dag]:(p[dag]||[]).map(k=>k.id===id?{...k,vervoer:v}:k)}));
