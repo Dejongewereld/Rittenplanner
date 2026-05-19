@@ -246,6 +246,12 @@ export default function App() {
   const aanNamen  = loc => pers.filter(p=>(aanwezig[dag]?.[loc]||[]).includes(p.id)).map(p=>p.naam);
   const aanIds    = new Set(Object.values(aanwezig[dag]||{}).flat());
   const beschikbaar = aanIds.size>0?pers.filter(p=>aanIds.has(p.id)):pers;
+  const isUit = actId => (actUit[dag] || new Set()).has(actId);
+  const togUit = actId => setActUit(p => {
+    const s = new Set(p[dag] || []);
+    s.has(actId) ? s.delete(actId) : s.add(actId);
+    return {...p, [dag]: s};
+  });
 
   // Import
   function doImport(e) {
