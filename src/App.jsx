@@ -5,7 +5,9 @@ import * as XLSX from "xlsx";
 const DAYS = ["Maandag","Dinsdag","Woensdag","Donderdag","Vrijdag"];
 const BUS_CAP = 8;
 const KISS_GO_DAGEN = [0,1,3]; // ma/di/do
-const WO_VR_DAGEN = [2,4]; // wo/vr
+const WO_DAGEN = [2]; // woensdag
+const VR_DAGEN = [4]; // vrijdag
+const WO_VR_DAGEN = [2,4]; // wo/vr (geen kiss & go)
 
 const LOCATIES = {
   WL:{naam:"Waezenburglaan",adres:"Waezenburglaan 49, 9351 HB Leek",kleur:"#e5e7eb",tekstKleur:"#111827",border:"#9ca3af"},
@@ -39,15 +41,21 @@ const VASTE_RITTEN = [
    stops:[{tijd:"14:00",scholen:["Beelen"],filter:k=>true},{tijd:"14:30",scholen:["Sterrenpad"],filter:k=>true}]},
   {id:"fl",label:"De Flint → Regenboog",kleur:"#7c3aed",
    opmerking:"Kinderen afzetten op locatie en doorrijden naar Regenboog",
-   stops:[{tijd:"14:00",scholen:["De Flint"],filter:k=>true},{tijd:"14:30",scholen:["Regenboog"],filter:k=>true}]},
+   stops:[{tijd:"14:00",scholen:["De Flint"],filter:k=>true},{tijd:"14:30",scholen:["Regenboog"],filter:(k,dag)=>!WO_DAGEN.includes(dag)&&!VR_DAGEN.includes(dag)&&k.tijd==="14:30"}]},
   {id:"nj",label:"Nijenoert",kleur:"#0891b2",opmerking:null,
    stops:[{tijd:"14:00",scholen:["Nijenoert"],filter:k=>true}]},
   {id:"kb",label:"Klimboom",kleur:"#065f46",opmerking:"Doorrijden naar ... (per dag invullen)",
    stops:[{tijd:"14:00",scholen:["Klimboom"],filter:k=>true}]},
+  // Woensdag: Springplank 12:15 → Regenboog 12:30
   {id:"wosp",label:"Springplank → Regenboog",kleur:"#0369a1",
    opmerking:"Kinderen van Springplank meenemen naar Regenboog",
-   dagFilter:d=>WO_VR_DAGEN.includes(d),
-   stops:[{tijd:"12:00",scholen:["Springplank"],filter:k=>true},{tijd:"12:30",scholen:["Regenboog"],filter:k=>true}]},
+   dagFilter:d=>WO_DAGEN.includes(d),
+   stops:[{tijd:"12:15",scholen:["Springplank"],filter:k=>true},{tijd:"12:30",scholen:["Regenboog"],filter:k=>true}]},
+  // Vrijdag: Regenboog 12:00 (apart), Springplank gewoon 14:30
+  {id:"vr_re",label:"Regenboog (middag)",kleur:"#0369a1",
+   opmerking:null,
+   dagFilter:d=>VR_DAGEN.includes(d),
+   stops:[{tijd:"12:00",scholen:["Regenboog"],filter:k=>true}]},
 ];
 const V_LABEL = {bus:"Bus",lopen:"Lopen",fiets:"Fiets",zelf:"Zelf"};
 
@@ -57,12 +65,13 @@ function kortNaam(n) {
   return d[0]+" "+d[d.length-1][0].toUpperCase()+".";
 }
 
-function parseXLSX(wb) {
+function parseXLSX(wb, dag) {
   const sheet = wb.Sheets[wb.SheetNames[0]];
   const rows = XLSX.utils.sheet_to_json(sheet,{header:1,defval:""});
   const kids=[]; let bso="",school="";
+
   for (const row of rows) {
-    const c0=String(row[0]||"").trim(),c1=String(row[1]||"").trim(),c3=String(row[3]||"").trim();
+    const c0=String(row[0]||"").trim(),c1=String(row[1]||"").trim(),c2=String(row[2]||"").trim(),c3=String(row[3]||"").trim();
     if (c0.includes(" - ")&&!c1&&!c0.toLowerCase().includes("totaal")) {
       const[b,...sp]=c0.split(" - ");bso=b.trim();school=sp.join(" - ").trim();continue;
     }
@@ -73,9 +82,20 @@ function parseXLSX(wb) {
       const loc=locEntry?locEntry[1]:"?";
       const afk=AFKORT[school]||school;
       const std=STD_VERVOER.find(r=>r.school===afk&&r.loc===loc);
-      const tijdOverride=["Regenboog","Springplank"].includes(afk)?"14:30":null;
+      // Tijden per dag:
+      // Woensdag: Springplank=12:15, Regenboog=12:30
+      // Vrijdag: Regenboog=12:00 (én 14:30), Springplank=14:30
+      // Overige: Springplank=14:30, Regenboog=14:30
+      const isWo=WO_DAGEN.includes(dag);
+      const isVr=VR_DAGEN.includes(dag);
+      let tijdOverride=null;
+      if (afk==="Springplank") tijdOverride=isWo?"12:15":"14:30";
+      // Vrijdag: Regenboog tijd uit Excel gebruiken (12:00 of 14:30)
+      // Woensdag: altijd 12:30
+      // Overige dagen: altijd 14:30
+      if (afk==="Regenboog") tijdOverride=isWo?"12:30":isVr?null:"14:30";
       const vervoer=std?(std.v==="zelf"?"fiets":std.v):"bus";
-      kids.push({id:Math.random(),naam:c1,school,afk,loc,tijd:tijdOverride||c3||"14:00",vervoer});
+      const tijdRaw=c2||c3||"14:00"; const tijdExcel=tijdRaw.replace(".",":"); kids.push({id:Math.random(),naam:c1,school,afk,loc,tijd:tijdOverride||tijdExcel,vervoer});
     }
   }
   return kids;
@@ -91,24 +111,39 @@ function buildRitten(busKids,dag,busOverrides) {
   for (const def of VASTE_RITTEN) {
     if (def.dagFilter&&!def.dagFilter(dag)) continue;
     const stopKids=def.stops.map(s=>({...s,
-      gevonden:busKids.filter(k=>s.scholen.includes(k.afk)&&s.filter(k)&&!gebruikt.has(k.id)&&(!overrideMap[k.id]||overrideMap[k.id]===def.id))
+      gevonden:busKids.filter(k=>s.scholen.includes(k.afk)&&s.filter(k,dag)&&!gebruikt.has(k.id)&&(!overrideMap[k.id]||overrideMap[k.id]===def.id))
     }));
     const alle=stopKids.flatMap(s=>s.gevonden);
     if (!alle.length) continue;
-    const stops=[],kinderen=[];
-    stopKids.forEach(({tijd,scholen,gevonden})=>{
-      if (!gevonden.length) return;
-      gevonden.forEach(k=>gebruikt.add(k.id));
-      kinderen.push(...gevonden);
-      stops.push({tijd,scholen,kids:gevonden});
-    });
-    if (!stops.length) continue;
-    ritten.push({id:def.id,label:def.label,kleur:def.kleur,opmerking:def.opmerking,stops,kinderen});
+
+    // Verdeel in meerdere bussen als er meer dan BUS_CAP kinderen zijn
+    const nBussen=Math.max(...stopKids.map(s=>Math.ceil(s.gevonden.length/BUS_CAP)||0),1);
+    for (let b=0;b<nBussen;b++) {
+      const stops=[],kinderen=[];
+      stopKids.forEach(({tijd,scholen,gevonden})=>{
+        const lading=gevonden.slice(b*BUS_CAP,(b+1)*BUS_CAP);
+        if (!lading.length) return;
+        lading.forEach(k=>gebruikt.add(k.id));
+        kinderen.push(...lading);
+        stops.push({tijd,scholen,kids:lading});
+      });
+      if (!stops.length) continue;
+      const ritId=b===0?def.id:def.id+"_"+(b+1);
+      // Label aanpassen op basis van gevulde stops
+      const gevuldeScholen=stops.map(s=>s.scholen.join(" + "));
+      const label=gevuldeScholen.length>1
+        ? gevuldeScholen[0]+" → "+gevuldeScholen[gevuldeScholen.length-1]
+        : gevuldeScholen[0]||def.label;
+      const opmerking=gevuldeScholen.length>1?def.opmerking:null;
+      ritten.push({id:ritId,label,kleur:def.kleur,opmerking,stops,kinderen});
+    }
   }
 
   // PH + Hasselbraam + Regenboog overloop
   const phVrij=busKids.filter(k=>["Panhuys","Hasselbraam"].includes(k.afk)&&!gebruikt.has(k.id));
-  const regVrij=busKids.filter(k=>k.afk==="Regenboog"&&!gebruikt.has(k.id));
+  // Op woensdag rijdt de wosp rit Regenboog al — PH rit pakt geen Regenboog op
+  // Op vrijdag: Regenboog 12:00 rit pakt ze op, 14:30 nog steeds via PH rit
+  const regVrij=WO_DAGEN.includes(dag)?[]:busKids.filter(k=>k.afk==="Regenboog"&&!gebruikt.has(k.id));
   let regIdx=0;
   const nPhBussen=Math.max(Math.ceil(phVrij.length/BUS_CAP),regVrij.length>0?1:0);
   for (let b=0;b<nPhBussen;b++) {
@@ -176,19 +211,33 @@ function buildEffectief(ritten,samengevoegd,dag) {
     if (verwerkt.has(rit.id)) continue;
     const gekoppeld=ritten.filter(r=>samen[r.id]===rit.id&&!verwerkt.has(r.id));
     if (gekoppeld.length) {
-      const alleStops=rit.stops.map(s=>({...s,kids:[...s.kids],scholen:[...s.scholen]}));
+      // Begin met kopie van hoofd-rit stops
+      const alleStops=rit.stops.map(s=>({tijd:s.tijd,scholen:[...s.scholen],kids:[...s.kids]}));
       const alleKind=[...rit.kinderen];
       gekoppeld.forEach(r=>{
         r.stops.forEach(s=>{
+          // Zoek stop op zelfde tijd — als gevonden, voeg toe; anders nieuwe stop
           const bestaand=alleStops.find(as=>as.tijd===s.tijd);
-          if(bestaand){bestaand.scholen=[...new Set([...bestaand.scholen,...s.scholen])];bestaand.kids=[...bestaand.kids,...s.kids];}
-          else alleStops.push({tijd:s.tijd,scholen:[...s.scholen],kids:[...s.kids]});
+          if(bestaand){
+            // Voeg scholen toe die er nog niet in zitten
+            s.scholen.forEach(sc=>{if(!bestaand.scholen.includes(sc))bestaand.scholen.push(sc);});
+            bestaand.kids=[...bestaand.kids,...s.kids];
+          } else {
+            alleStops.push({tijd:s.tijd,scholen:[...s.scholen],kids:[...s.kids]});
+          }
         });
-        alleKind.push(...r.kinderen);verwerkt.add(r.id);
+        alleKind.push(...r.kinderen);
+        verwerkt.add(r.id);
       });
       alleStops.sort((a,b)=>a.tijd.localeCompare(b.tijd));
-      res.push({...rit,stops:alleStops,kinderen:alleKind,samengevoegdLabel:gekoppeld.map(r=>r.label).join(" + ")});
-    } else if (!samen[rit.id]) res.push(rit);
+      res.push({...rit,stops:alleStops,kinderen:alleKind,
+        samengevoegdLabel:gekoppeld.map(r=>r.label).join(" + ")});
+    } else if (!samen[rit.id]) {
+      // Rit is niet samengevoegd met een andere — gewoon tonen
+      res.push(rit);
+    }
+    // Samengevoegde ritten (die opgaan in een andere) worden NIET toegevoegd
+    // maar ook niet verborgen uit de samenvoeg-dropdown
     verwerkt.add(rit.id);
   }
   return res;
@@ -235,23 +284,28 @@ export default function App() {
   const[bijz,setBijz]=useState("");
   const[fietsen,setFietsen]=useState({});
   const[ritOpm,setRitOpm]=useState({});
+  const[groepOpm,setGroepOpm]=useState({}); // {dag: {groepId: tekst}}
   const[busOverrides,setBusOverrides]=useState({});
   const[verplaatsKind,setVerplaatsKind]=useState(null);
   const[exportData,setExportData]=useState(null);
   const[impSt,setImpSt]=useState(null);
   const[nieuweNaam,setNN]=useState("");
   const[activiteiten,setAct]=useState([
-    {id:1,naam:"Gymles",locatie:"Nijenoertzaal",vertrek:"16:00",start:"16:15",eind:"17:15",kinderen:"Chloe",opmerking:"Ophalen 17:15"},
-    {id:2,naam:"Judo",locatie:"Rodenburg (SL)",vertrek:"15:45",start:"16:00",eind:"17:00",kinderen:"Bryan",opmerking:"Bryan loopt na Judo naar de SL"},
-    {id:3,naam:"Zwemles",locatie:"Oostwold",vertrek:"16:30",start:"17:00",eind:"17:30",kinderen:"Emily, Pim, Eva Knoop, Isabelle",opmerking:""},
-    {id:4,naam:"Dansen",locatie:"Rodenburg (SL)",vertrek:"16:00",start:"16:00",eind:"17:00",kinderen:"Tessa Kaptein, Celyne Lautenbach, Lise Kleinman",opmerking:""},
-    {id:5,naam:"Voetbal VEV",locatie:"VEV",vertrek:"15:50",start:"16:00",eind:"17:00",kinderen:"Lucas Braaksma",opmerking:""},
-    {id:6,naam:"Voetbal VEV",locatie:"VEV",vertrek:"16:50",start:"17:00",eind:"18:00",kinderen:"Tom Dijkema",opmerking:""},
-    {id:7,naam:"Beweegacademy",locatie:"VEV",vertrek:"14:45",start:"15:00",eind:"17:00",kinderen:"Tycho Gerrits, Evan Nanninga, Max Helder, Teun Rolden, Noud Kosse, Milan A., Tijn Mollema",opmerking:"Ophalen 17:00"},
-    {id:8,naam:"Ballet",locatie:"Sportcentrum",vertrek:"16:40",start:"17:00",eind:"",kinderen:"Vera, Elea",opmerking:""},
-    {id:9,naam:"Survival",locatie:"Boerakker",vertrek:"16:00",start:"",eind:"",kinderen:"Alex Gerrits",opmerking:""},
-    {id:10,naam:"Gitaarles",locatie:"Zelfstandig",vertrek:"16:00",start:"16:30",eind:"",kinderen:"Maurits van der Velde",opmerking:""},
-    {id:11,naam:"Voetbal TLC",locatie:"TLC",vertrek:"17:20",start:"18:00",eind:"",kinderen:"Milan Eizinga, Jayden Eizinga",opmerking:""},
+    {id:1,naam:"Gymles (ma)",locatie:"Nijenoertzaal",bsoLoc:"SL",vertrek:"16:00",start:"16:15",eind:"17:15",kinderen:"Chloe",opmerking:""},
+    {id:2,naam:"Judo (ma)",locatie:"Rodenburg",bsoLoc:"OL",vertrek:"15:45",start:"16:00",eind:"",kinderen:"Bryan",opmerking:"Loopt naar de SL toe"},
+    {id:3,naam:"Survival (ma)",locatie:"Boerakker",bsoLoc:"OL",vertrek:"16:00",start:"",eind:"",kinderen:"Alex",opmerking:""},
+    {id:4,naam:"Zwemles (ma)",locatie:"Oostwold",bsoLoc:"SL",vertrek:"16:30",start:"17:00",eind:"17:30",kinderen:"Emily, Pim, Eva K., Linde, Isabelle",opmerking:""},
+    {id:5,naam:"Voetbal VEV (ma)",locatie:"VEV",bsoLoc:"SL",vertrek:"15:45",start:"16:00",eind:"17:00",kinderen:"Owen A., Lenn, Thijs B., Wout",opmerking:""},
+    {id:6,naam:"Ballet (di)",locatie:"Sportcentrum",bsoLoc:"OL",vertrek:"16:40",start:"17:00",eind:"",kinderen:"Elea, Vera",opmerking:""},
+    {id:7,naam:"Judo (di)",locatie:"Rodenburg",bsoLoc:"OL",vertrek:"16:40",start:"17:00",eind:"",kinderen:"Bryan",opmerking:""},
+    {id:8,naam:"Tennis (do)",locatie:"Sunckemahal",bsoLoc:"OL",vertrek:"15:15",start:"15:30",eind:"16:30",kinderen:"Susan, Veerle, Floor, Rixt, Jens K.",opmerking:""},
+    {id:9,naam:"Turnen (do)",locatie:"Sunkemahal",bsoLoc:"OL",vertrek:"15:15",start:"15:30",eind:"",kinderen:"Lauren",opmerking:""},
+    {id:10,naam:"Zwemles (do)",locatie:"Oostwold",bsoLoc:"SL",vertrek:"16:00",start:"16:30",eind:"17:00",kinderen:"Celeste, Marin",opmerking:""},
+    {id:11,naam:"Zwemles (do)",locatie:"Oostwold",bsoLoc:"WL",vertrek:"15:50",start:"16:30",eind:"17:00",kinderen:"Romy, Lise, Sem",opmerking:""},
+    {id:12,naam:"Pianoles (do)",locatie:"Rodenburg",bsoLoc:"OL",vertrek:"15:55",start:"16:10",eind:"16:30",kinderen:"Lisse",opmerking:""},
+    {id:13,naam:"Voetbal TLC (do)",locatie:"TLC",bsoLoc:"OL",vertrek:"17:40",start:"18:00",eind:"",kinderen:"Joaz, Dano",opmerking:""},
+    {id:14,naam:"Voetbal VEV (vr)",locatie:"VEV",bsoLoc:"SL",vertrek:"15:00",start:"15:15",eind:"",kinderen:"Thijs L.",opmerking:""},
+    {id:15,naam:"Hockey (vr)",locatie:"MHC Roden",bsoLoc:"SL",vertrek:"15:45",start:"16:00",eind:"17:00",kinderen:"Feline",opmerking:""},
   ]);
   const[nieuweAct,setNieuweAct]=useState({naam:"",locatie:"",vertrek:"",start:"",eind:"",kinderen:"",opmerking:""});
   const fileRef=useRef();
@@ -276,7 +330,7 @@ export default function App() {
     r.onload=ev=>{
       try{
         const wb=XLSX.read(new Uint8Array(ev.target.result),{type:"array"});
-        const k=parseXLSX(wb);
+        const k=parseXLSX(wb,dag);
         if(!k.length){setImpSt("leeg");return;}
         setKdPD(p=>({...p,[dag]:k}));setImpSt({n:k.length});setTab("ritten");
       }catch(err){console.error(err);setImpSt("fout");}
@@ -647,6 +701,12 @@ export default function App() {
                                 {b2v&&<span style={{fontSize:10,color:"#16a34a",fontWeight:"bold",flexShrink:0}}>✓ {b2v.naam}</span>}
                               </div>
                             </div>
+                            {/* Opmerking per loopgroep */}
+                            <div style={{padding:"4px 10px",background:"#fffbeb",borderBottom:"1px solid #fde68a"}}>
+                              <input value={groepOpm[dag]?.[gr.id]||""} onChange={e=>setGroepOpm(p=>({...p,[dag]:{...(p[dag]||{}),[gr.id]:e.target.value}}))}
+                                placeholder="Opmerking voor deze groep..."
+                                style={{width:"100%",border:"none",background:"transparent",fontSize:11,fontFamily:"inherit",color:"#92400e",outline:"none"}}/>
+                            </div>
                             <div style={{padding:"8px 12px"}}>
                               {[...new Set(gr.kids.map(k=>k.tijd))].sort().map(tijd=>(
                                 <div key={tijd} style={{marginBottom:4}}>
@@ -661,7 +721,7 @@ export default function App() {
                                           border:"1px solid "+(L?.border||"#ccc"),borderRadius:5,padding:"2px 7px",fontSize:12,fontWeight:"bold"}}>
                                           {kortNaam(k.naam)}
                                           {k.vervoer==="zelf"&&<span style={{fontSize:9,opacity:0.85}}>(Z)</span>}
-                                          <span style={{fontSize:9,opacity:0.7,fontWeight:"normal"}}>{k.loc}</span>
+                                          <span style={{background:LOCATIES[k.loc]?.kleur,color:LOCATIES[k.loc]?.tekstKleur,border:"1px solid "+(LOCATIES[k.loc]?.border||"#ccc"),borderRadius:3,padding:"0 4px",fontSize:8,fontWeight:"bold"}}>{k.loc}</span>
                                           <button onClick={()=>setV(k.id,k.vervoer==="zelf"?"lopen":"zelf")}
                                             title={k.vervoer==="zelf"?"Terug naar lopen":"Zelfstandig lopen"}
                                             style={{background:k.vervoer==="zelf"?"#16a34a":"transparent",border:"1px solid rgba(255,255,255,0.4)",color:"#fff",borderRadius:3,padding:"0 4px",cursor:"pointer",fontSize:8,fontFamily:"inherit"}}>
@@ -725,6 +785,12 @@ export default function App() {
                               </select>
                               {b1&&<span style={{fontSize:10,color:"#16a34a",fontWeight:"bold",flexShrink:0}}>✓ {b1.naam}</span>}
                             </div>
+                            {/* Opmerking per fietsgroep */}
+                            <div style={{padding:"4px 10px",background:"#fffbeb",borderBottom:"1px solid #fde68a"}}>
+                              <input value={groepOpm[dag]?.[gr.id]||""} onChange={e=>setGroepOpm(p=>({...p,[dag]:{...(p[dag]||{}),[gr.id]:e.target.value}}))}
+                                placeholder="Opmerking voor deze groep..."
+                                style={{width:"100%",border:"none",background:"transparent",fontSize:11,fontFamily:"inherit",color:"#92400e",outline:"none"}}/>
+                            </div>
                             <div style={{padding:"8px 12px"}}>
                               {[...new Set(alleKids.map(k=>k.tijd))].sort().map(tijd=>(
                                 <div key={tijd} style={{marginBottom:4}}>
@@ -739,11 +805,12 @@ export default function App() {
                                           border:"1px solid "+(L?.border||"#ccc"),borderRadius:5,padding:"2px 7px",fontSize:12,fontWeight:"bold"}}>
                                           {kortNaam(k.naam)}
                                           {k.vervoer==="zelf"&&<span style={{fontSize:9,opacity:0.8}}>(Z)</span>}
-                                          <span style={{fontSize:9,opacity:0.7,fontWeight:"normal"}}>{k.loc}</span>
+                                          <span style={{background:LOCATIES[k.loc]?.kleur,color:LOCATIES[k.loc]?.tekstKleur,border:"1px solid "+(LOCATIES[k.loc]?.border||"#ccc"),borderRadius:3,padding:"0 4px",fontSize:8,fontWeight:"bold"}}>{k.loc}</span>
                                           <button onClick={()=>setV(k.id,k.vervoer==="zelf"?"fiets":"zelf")}
                                             style={{background:k.vervoer==="zelf"?"#16a34a":"transparent",border:"1px solid rgba(255,255,255,0.4)",color:"#fff",borderRadius:3,padding:"0 5px",cursor:"pointer",fontSize:8,fontFamily:"inherit",lineHeight:1.5}}>
                                             {k.vervoer==="zelf"?"✓ Zelf":"□ Zelf"}
                                           </button>
+                                          <button onClick={()=>setV(k.id,"lopen")} title="Naar lopers" style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 3px",cursor:"pointer",fontSize:9}}>🚶</button>
                                           <button onClick={()=>setV(k.id,"bus")} style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 3px",cursor:"pointer",fontSize:9}}>🚐</button>
                                         </div>
                                       );
@@ -772,7 +839,13 @@ export default function App() {
                       const isZelf=brId==="zelf";
                       return(
                         <div key={act.id} style={{display:"grid",gridTemplateColumns:"110px 90px 1fr 180px 28px",gap:10,padding:"8px 16px",borderTop:"1px solid #f3f4f6",alignItems:"start",fontSize:12}}>
-                          <div><div style={{fontWeight:"bold",color:"#111827"}}>{act.naam}</div><div style={{color:"#9ca3af",fontSize:10}}>{act.locatie}</div></div>
+                          <div>
+                            <div style={{display:"flex",alignItems:"center",gap:4}}>
+                              <span style={{fontWeight:"bold",color:"#111827"}}>{act.naam}</span>
+                              {act.bsoLoc&&<span style={{background:LOCATIES[act.bsoLoc]?.kleur,color:LOCATIES[act.bsoLoc]?.tekstKleur,border:"1px solid "+(LOCATIES[act.bsoLoc]?.border||"#ccc"),borderRadius:3,padding:"0 5px",fontSize:9,fontWeight:"bold"}}>{act.bsoLoc}</span>}
+                            </div>
+                            <div style={{color:"#9ca3af",fontSize:10}}>{act.locatie}</div>
+                          </div>
                           <div><div style={{fontWeight:"bold",color:"#374151"}}>↗ {act.vertrek}</div>{act.start&&<div style={{color:"#9ca3af",fontSize:10}}>{act.start}{act.eind?"–"+act.eind:""}</div>}</div>
                           <div>
                             {act.kinderen.split(",").map(n=>{
@@ -837,7 +910,10 @@ export default function App() {
                 <div key={act.id} style={{borderTop:i>0?"1px solid #f3f4f6":"none",padding:"10px 16px"}}>
                   <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr auto",gap:8,alignItems:"start"}}>
                     <div>
-                      <div style={{fontWeight:"bold",fontSize:13}}>{act.naam}</div>
+                      <div style={{display:"flex",alignItems:"center",gap:4}}>
+                        <span style={{fontWeight:"bold",fontSize:13}}>{act.naam}</span>
+                        {act.bsoLoc&&<span style={{background:LOCATIES[act.bsoLoc]?.kleur,color:LOCATIES[act.bsoLoc]?.tekstKleur,border:"1px solid "+(LOCATIES[act.bsoLoc]?.border||"#ccc"),borderRadius:3,padding:"0 5px",fontSize:9,fontWeight:"bold"}}>{act.bsoLoc}</span>}
+                      </div>
                       <div style={{fontSize:11,color:"#6b7280"}}>{act.locatie}</div>
                       {act.opmerking&&<div style={{fontSize:10,color:"#9ca3af",fontStyle:"italic",marginTop:2}}>{act.opmerking}</div>}
                     </div>
