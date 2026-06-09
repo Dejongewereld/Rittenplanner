@@ -111,7 +111,7 @@ function buildRitten(busKids,dag,busOverrides) {
   for (const def of VASTE_RITTEN) {
     if (def.dagFilter&&!def.dagFilter(dag)) continue;
     const stopKids=def.stops.map(s=>({...s,
-      gevonden:busKids.filter(k=>s.scholen.includes(k.afk)&&s.filter(k,dag)&&!gebruikt.has(k.id)&&(!overrideMap[k.id]||overrideMap[k.id]===def.id))
+      gevonden:busKids.filter(k=>s.scholen.includes(k.afk)&&s.filter(k,dag)&&!gebruikt.has(k.id)&&!overrideMap[k.id])
     }));
     const alle=stopKids.flatMap(s=>s.gevonden);
     if (!alle.length) continue;
@@ -140,10 +140,10 @@ function buildRitten(busKids,dag,busOverrides) {
   }
 
   // PH + Hasselbraam + Regenboog overloop
-  const phVrij=busKids.filter(k=>["Panhuys","Hasselbraam"].includes(k.afk)&&!gebruikt.has(k.id));
+  const phVrij=busKids.filter(k=>["Panhuys","Hasselbraam"].includes(k.afk)&&!gebruikt.has(k.id)&&!overrideMap[k.id]);
   // Op woensdag rijdt de wosp rit Regenboog al — PH rit pakt geen Regenboog op
   // Op vrijdag: Regenboog 12:00 rit pakt ze op, 14:30 nog steeds via PH rit
-  const regVrij=WO_DAGEN.includes(dag)?[]:busKids.filter(k=>k.afk==="Regenboog"&&!gebruikt.has(k.id));
+  const regVrij=WO_DAGEN.includes(dag)?[]:busKids.filter(k=>k.afk==="Regenboog"&&!gebruikt.has(k.id)&&!overrideMap[k.id]);
   let regIdx=0;
   const nPhBussen=Math.max(Math.ceil(phVrij.length/BUS_CAP),regVrij.length>0?1:0);
   for (let b=0;b<nPhBussen;b++) {
@@ -169,7 +169,7 @@ function buildRitten(busKids,dag,busOverrides) {
   }
 
   // Vrije buskids
-  const vrij=busKids.filter(k=>!gebruikt.has(k.id));
+  const vrij=busKids.filter(k=>!gebruikt.has(k.id)&&!overrideMap[k.id]);
   if (vrij.length) {
     const per14={},per1430={};
     vrij.forEach(k=>{if(k.tijd==="14:00"){if(!per14[k.afk])per14[k.afk]=[];per14[k.afk].push(k);}
@@ -191,11 +191,12 @@ function buildRitten(busKids,dag,busOverrides) {
         ritten.push({id:"b"+nr,label:"Bus "+nr,kleur:"#374151",opmerking:null,stops:[{tijd:"14:30",scholen:[s],kids:l}],kinderen:l});nr++;}});
   }
 
-  // Override kids: voeg toe aan gekozen rit
-  busKids.filter(k=>overrideMap[k.id]).forEach(k=>{
+  // Override kids: voeg toe aan de eerste stop van de gekozen rit
+  busKids.filter(k=>overrideMap[k.id]&&!gebruikt.has(k.id)).forEach(k=>{
     const rit=ritten.find(r=>r.id===overrideMap[k.id]);
-    if (rit&&!gebruikt.has(k.id)) {
-      rit.stops[0].kids.push(k);
+    if (rit) {
+      const eersteStop=rit.stops[0];
+      if (eersteStop) eersteStop.kids.push(k);
       rit.kinderen.push(k);
       gebruikt.add(k.id);
     }
@@ -344,16 +345,22 @@ export default function App() {
   const setChaufId=(id,pid)=>setChauf(p=>({...p,[dag]:{...(p[dag]||{}),[id]:pid||null}}));
   const getBegel=id=>{const pid=begel[dag]?.[id];return pers.find(p=>p.id===pid)||null;};
   const setBegelId=(id,pid)=>setBegel(p=>({...p,[dag]:{...(p[dag]||{}),[id]:pid||null}}));
-  const bz1=id=>new Set(Object.entries(begel[dag]||{}).filter(([k])=>k!==id).map(([,v])=>v));
+  const bz1=id=>new Set(); // Begeleiders mogen meerdere groepen begeleiden
   const getBegel2=id=>{const pid=begel2[dag]?.[id];return pers.find(p=>p.id===pid)||null;};
   const setBegelId2=(id,pid)=>setBegel2(p=>({...p,[dag]:{...(p[dag]||{}),[id]:pid||null}}));
-  const bz2=id=>new Set(Object.entries(begel2[dag]||{}).filter(([k])=>k!==id).map(([,v])=>v));
+  const bz2=id=>new Set(); // 2e begeleiders mogen meerdere groepen begeleiden
   const voegSamen=(id1,id2)=>setSamen(p=>({...p,[dag]:{...(p[dag]||{}),[id2]:id1}}));
   const maakLosSamen=id=>setSamen(p=>{const d={...(p[dag]||{})};delete d[id];return{...p,[dag]:d};});
 
   const dagOverrides=busOverrides[dag]||{};
   const rittenRaw=buildRitten(busKids,dag,dagOverrides);
-  const ritten=buildEffectief(rittenRaw,samen,dag);
+  const rittenEffectief=buildEffectief(rittenRaw,samen,dag);
+  // Sorteer: vroegste eerste stop bovenaan (12:00 en 12:15 voor 14:00)
+  const ritten=[...rittenEffectief].sort((a,b)=>{
+    const tA=a.stops[0]?.tijd||"99:99";
+    const tB=b.stops[0]?.tijd||"99:99";
+    return tA.localeCompare(tB);
+  });
   const groepen=buildGroepen(kids);
 
   function exporteerData() {
@@ -689,7 +696,8 @@ export default function App() {
                                   <option value="">— Kies —</option>
                                   {beschikbaar.map(p=><option key={p.id} value={p.id} disabled={bz1(gr.id).has(p.id)}>{p.naam}</option>)}
                                 </select>
-                                {b1&&<span style={{fontSize:10,color:"#16a34a",fontWeight:"bold",flexShrink:0}}>✓ {b1.naam}</span>}
+                                {b1&&<><span style={{fontSize:10,color:"#16a34a",fontWeight:"bold",flexShrink:0}}>✓ {b1.naam}</span>
+                              <button onClick={()=>setBegelId(gr.id,null)} style={{background:"none",border:"none",color:"#9ca3af",cursor:"pointer",fontSize:12,padding:"0 2px",flexShrink:0}}>✕</button></>}
                               </div>
                               <div style={{display:"flex",alignItems:"center",gap:4,flex:1,minWidth:120}}>
                                 <span style={{fontSize:10,fontWeight:"bold",color:"#9ca3af",flexShrink:0}}>2e</span>
@@ -698,7 +706,8 @@ export default function App() {
                                   <option value="">— Optioneel —</option>
                                   {beschikbaar.map(p=><option key={p.id} value={p.id} disabled={bz2(gr.id).has(p.id)}>{p.naam}</option>)}
                                 </select>
-                                {b2v&&<span style={{fontSize:10,color:"#16a34a",fontWeight:"bold",flexShrink:0}}>✓ {b2v.naam}</span>}
+                                {b2v&&<><span style={{fontSize:10,color:"#16a34a",fontWeight:"bold",flexShrink:0}}>✓ {b2v.naam}</span>
+                                <button onClick={()=>setBegelId2(gr.id,null)} style={{background:"none",border:"none",color:"#9ca3af",cursor:"pointer",fontSize:12,padding:"0 2px",flexShrink:0}}>✕</button></>}
                               </div>
                             </div>
                             {/* Opmerking per loopgroep */}
@@ -783,7 +792,8 @@ export default function App() {
                                 <option value="">— Kies —</option>
                                 {beschikbaar.map(p=><option key={p.id} value={p.id}>{p.naam}</option>)}
                               </select>
-                              {b1&&<span style={{fontSize:10,color:"#16a34a",fontWeight:"bold",flexShrink:0}}>✓ {b1.naam}</span>}
+                              {b1&&<><span style={{fontSize:10,color:"#16a34a",fontWeight:"bold",flexShrink:0}}>✓ {b1.naam}</span>
+                              <button onClick={()=>setBegelId(gr.id,null)} style={{background:"none",border:"none",color:"#9ca3af",cursor:"pointer",fontSize:12,padding:"0 2px",flexShrink:0}}>✕</button></>}
                             </div>
                             {/* Opmerking per fietsgroep */}
                             <div style={{padding:"4px 10px",background:"#fffbeb",borderBottom:"1px solid #fde68a"}}>
