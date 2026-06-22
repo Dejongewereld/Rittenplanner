@@ -207,20 +207,25 @@ function buildRitten(busKids,dag,busOverrides) {
 
 function buildEffectief(ritten,samengevoegd,dag) {
   const samen=samengevoegd[dag]||{};
+  // samen = {kindRitId: hoofdRitId} — kindRit wordt samengevoegd IN hoofdRit
+
   const res=[],verwerkt=new Set();
   for (const rit of ritten) {
     if (verwerkt.has(rit.id)) continue;
+
+    // Is deze rit een kindrit (opgaat in een andere)? Dan overslaan
+    if (samen[rit.id]) { verwerkt.add(rit.id); continue; }
+
+    // Zoek alle ritten die samengevoegd worden IN deze rit
     const gekoppeld=ritten.filter(r=>samen[r.id]===rit.id&&!verwerkt.has(r.id));
+
     if (gekoppeld.length) {
-      // Begin met kopie van hoofd-rit stops
       const alleStops=rit.stops.map(s=>({tijd:s.tijd,scholen:[...s.scholen],kids:[...s.kids]}));
       const alleKind=[...rit.kinderen];
       gekoppeld.forEach(r=>{
         r.stops.forEach(s=>{
-          // Zoek stop op zelfde tijd — als gevonden, voeg toe; anders nieuwe stop
           const bestaand=alleStops.find(as=>as.tijd===s.tijd);
           if(bestaand){
-            // Voeg scholen toe die er nog niet in zitten
             s.scholen.forEach(sc=>{if(!bestaand.scholen.includes(sc))bestaand.scholen.push(sc);});
             bestaand.kids=[...bestaand.kids,...s.kids];
           } else {
@@ -233,12 +238,9 @@ function buildEffectief(ritten,samengevoegd,dag) {
       alleStops.sort((a,b)=>a.tijd.localeCompare(b.tijd));
       res.push({...rit,stops:alleStops,kinderen:alleKind,
         samengevoegdLabel:gekoppeld.map(r=>r.label).join(" + ")});
-    } else if (!samen[rit.id]) {
-      // Rit is niet samengevoegd met een andere — gewoon tonen
+    } else {
       res.push(rit);
     }
-    // Samengevoegde ritten (die opgaan in een andere) worden NIET toegevoegd
-    // maar ook niet verborgen uit de samenvoeg-dropdown
     verwerkt.add(rit.id);
   }
   return res;
@@ -247,12 +249,17 @@ function buildEffectief(ritten,samengevoegd,dag) {
 function buildGroepen(kids) {
   const lopers={},fietsers={};
   kids.filter(k=>["lopen","fiets","zelf"].includes(k.vervoer)).forEach(k=>{
-    if (k.vervoer==="lopen") {
+    // "zelf" bij loopscholen gaat naar lopers, bij fietsscholen naar fietsers
+    const stdVervoer=STD_VERVOER.find(r=>r.school===k.afk&&r.loc===k.loc);
+    const basisVervoer=stdVervoer?.v||"bus";
+    const isLoper=k.vervoer==="lopen"||(k.vervoer==="zelf"&&basisVervoer==="lopen");
+    if (isLoper) {
       const groep=["Panhuys","Hasselbraam"].includes(k.afk)?"Panhuys + Hasselbraam":k.afk;
       const gId="L_"+groep;
       if (!lopers[gId]) lopers[gId]={id:gId,label:groep,type:"lopen",kleur:"#111827",kids:[],opmerking:null};
       lopers[gId].kids.push(k);
     } else {
+      // "zelf" bij fietsscholen → fietsers (met Z markering)
       const gId=["Nijenoert","Regenboog"].includes(k.afk)?"F_r1":["Stapsteen","Springplank"].includes(k.afk)?"F_r2":"F_"+k.afk;
       const label=gId==="F_r1"?"Nijenoert → Regenboog":gId==="F_r2"?"Stapsteen → Springplank":k.afk;
       if (!fietsers[gId]) fietsers[gId]={id:gId,label,type:"fiets",kleur:"#dc2626",kids:[]};
@@ -271,7 +278,7 @@ export default function App() {
     {id:5,naam:"Marc"},{id:6,naam:"Joyce"},{id:7,naam:"Sem"},{id:8,naam:"Nikita"},
     {id:9,naam:"Janine"},{id:10,naam:"Natascha"},{id:11,naam:"Marijke"},{id:12,naam:"Nynke"},
     {id:13,naam:"Ilse B."},{id:14,naam:"Axinja"},{id:15,naam:"Zoya"},{id:16,naam:"Ziggy"},
-    {id:17,naam:"Mettari"},{id:18,naam:"Sven"},{id:19,naam:"Harry Jan"},{id:20,naam:"Carlijn"},{id:21,naam:"Emma"},
+    {id:17,naam:"Mettari"},{id:18,naam:"Sven"},{id:19,naam:"Harry Jan"},{id:20,naam:"Carlijn"},{id:21,naam:"Emma"},{id:22,naam:"Tessa"},
   ]);
   const[aanwezig,setAanwezig]=useState({});
   const[chauf,setChauf]=useState({});
@@ -287,6 +294,7 @@ export default function App() {
   const[ritOpm,setRitOpm]=useState({});
   const[groepOpm,setGroepOpm]=useState({}); // {dag: {groepId: tekst}}
   const[busOverrides,setBusOverrides]=useState({});
+  const[stopTijden,setStopTijden]=useState({}); // {dag: {ritId_stopIdx: tijd}}
   const[verplaatsKind,setVerplaatsKind]=useState(null);
   const[exportData,setExportData]=useState(null);
   const[impSt,setImpSt]=useState(null);
@@ -374,7 +382,7 @@ export default function App() {
       ritten:ritten.map(rit=>({
         label:rit.label,chauffeur:getChauf(rit.id)?.naam||"",kleur:rit.kleur,
         opmerking:rit.opmerking||"",ritOpmerking:ritOpm[dag]?.[rit.id]||"",
-        stops:rit.stops.map(s=>({tijd:s.tijd,school:s.scholen.join(" + "),
+        stops:rit.stops.map((s,si)=>({tijd:stopTijden[dag]?.[rit.id+"_"+si]||s.tijd,school:s.scholen.join(" + "),
           kinderen:s.kids.map(k=>({naam:kortNaam(k.naam),loc:k.loc}))}))
       })),
       lopers:groepen.filter(g=>g.type==="lopen").map(g=>({
@@ -650,7 +658,12 @@ export default function App() {
                         {rit.stops.map((stop,si)=>(
                           <div key={si} style={{display:"flex",gap:10,alignItems:"flex-start"}}>
                             <div style={{flexShrink:0,minWidth:120}}>
-                              <span style={{background:rit.kleur,color:"#fff",borderRadius:4,padding:"2px 8px",fontSize:11,fontWeight:"bold"}}>{stop.tijd}</span>
+                              <div style={{display:"flex",alignItems:"center",gap:4,marginBottom:2}}>
+                                <span style={{background:rit.kleur,color:"#fff",borderRadius:4,padding:"2px 8px",fontSize:11,fontWeight:"bold"}}>{stopTijden[dag]?.[rit.id+"_"+si]||stop.tijd}</span>
+                                <input type="time" value={stopTijden[dag]?.[rit.id+"_"+si]||stop.tijd}
+                                  onChange={e=>setStopTijden(p=>({...p,[dag]:{...(p[dag]||{}),[rit.id+"_"+si]:e.target.value}}))}
+                                  style={{fontSize:10,border:"1px solid #e5e7eb",borderRadius:4,padding:"1px 3px",fontFamily:"inherit",width:75,color:"#374151"}}/>
+                              </div>
                               <div style={{fontSize:12,fontWeight:"bold",color:"#374151",marginTop:2}}>{stop.scholen.join(" + ")}</div>
                               <div style={{fontSize:10,color:"#9ca3af"}}>{stop.kids.length} kinderen</div>
                             </div>
