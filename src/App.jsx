@@ -83,19 +83,18 @@ function parseXLSX(wb, dag) {
       const afk=AFKORT[school]||school;
       const std=STD_VERVOER.find(r=>r.school===afk&&r.loc===loc);
       // Tijden per dag:
-      // Woensdag: Springplank=12:15, Regenboog=12:30
-      // Vrijdag: Regenboog=12:00 (én 14:30), Springplank=14:30
-      // Overige: Springplank=14:30, Regenboog=14:30
       const isWo=WO_DAGEN.includes(dag);
       const isVr=VR_DAGEN.includes(dag);
+      // Tijd uit Excel is altijd leidend — normaliseer punt naar dubbele punt
+      const tijdRaw=c2||c3||"14:00";
+      const tijdExcel=tijdRaw.replace(".",":").trim();
+      // Alleen op woensdag vaste override voor Springplank en Regenboog
+      // (combi-rit rijdt altijd 12:15/12:30, ongeacht Excel)
       let tijdOverride=null;
-      if (afk==="Springplank") tijdOverride=isWo?"12:15":"14:30";
-      // Vrijdag: Regenboog tijd uit Excel gebruiken (12:00 of 14:30)
-      // Woensdag: altijd 12:30
-      // Overige dagen: altijd 14:30
-      if (afk==="Regenboog") tijdOverride=isWo?"12:30":isVr?null:"14:30";
+      if (isWo && afk==="Springplank") tijdOverride="12:15";
+      if (isWo && afk==="Regenboog") tijdOverride="12:30";
       const vervoer=std?(std.v==="zelf"?"fiets":std.v):"bus";
-      const tijdRaw=c2||c3||"14:00"; const tijdExcel=tijdRaw.replace(".",":"); kids.push({id:Math.random(),naam:c1,school,afk,loc,tijd:tijdOverride||tijdExcel,vervoer});
+      kids.push({id:Math.random(),naam:c1,school,afk,loc,tijd:tijdOverride||tijdExcel,vervoer});
     }
   }
   return kids;
@@ -206,18 +205,32 @@ function buildRitten(busKids,dag,busOverrides) {
 }
 
 function buildEffectief(ritten,samengevoegd,dag) {
+  // samen = {kindRitId: hoofdRitId}
+  // voegSamen(huidigeRit.id, gekozenRit) → samen[gekozen] = huidig
+  // Dus: gekozen rit gaat op IN huidige rit
   const samen=samengevoegd[dag]||{};
-  // samen = {kindRitId: hoofdRitId} — kindRit wordt samengevoegd IN hoofdRit
 
-  const res=[],verwerkt=new Set();
-  for (const rit of ritten) {
-    if (verwerkt.has(rit.id)) continue;
+  // Groepeer: per hoofdrit alle kinderritten
+  const groepen={};
+  ritten.forEach(rit=>{
+    if (!samen[rit.id]) {
+      // Dit is een hoofdrit (of zelfstandige rit)
+      if (!groepen[rit.id]) groepen[rit.id]={hoofd:rit,kids:[]};
+      else groepen[rit.id].hoofd=rit;
+    } else {
+      // Dit is een kindrit — voeg toe aan de hoofdrit groep
+      const hoofdId=samen[rit.id];
+      if (!groepen[hoofdId]) groepen[hoofdId]={hoofd:null,kids:[rit]};
+      else groepen[hoofdId].kids.push(rit);
+    }
+  });
 
-    // Is deze rit een kindrit (opgaat in een andere)? Dan overslaan
-    if (samen[rit.id]) { verwerkt.add(rit.id); continue; }
-
-    // Zoek alle ritten die samengevoegd worden IN deze rit
-    const gekoppeld=ritten.filter(r=>samen[r.id]===rit.id&&!verwerkt.has(r.id));
+  const res=[];
+  ritten.forEach(rit=>{
+    // Alleen hoofdritten tonen
+    if (samen[rit.id]) return;
+    const gr=groepen[rit.id];
+    const gekoppeld=gr?.kids||[];
 
     if (gekoppeld.length) {
       const alleStops=rit.stops.map(s=>({tijd:s.tijd,scholen:[...s.scholen],kids:[...s.kids]}));
@@ -233,7 +246,6 @@ function buildEffectief(ritten,samengevoegd,dag) {
           }
         });
         alleKind.push(...r.kinderen);
-        verwerkt.add(r.id);
       });
       alleStops.sort((a,b)=>a.tijd.localeCompare(b.tijd));
       res.push({...rit,stops:alleStops,kinderen:alleKind,
@@ -241,27 +253,24 @@ function buildEffectief(ritten,samengevoegd,dag) {
     } else {
       res.push(rit);
     }
-    verwerkt.add(rit.id);
-  }
+  });
   return res;
 }
 
 function buildGroepen(kids) {
   const lopers={},fietsers={};
-  kids.filter(k=>["lopen","fiets","zelf"].includes(k.vervoer)).forEach(k=>{
-    // "zelf" bij loopscholen gaat naar lopers, bij fietsscholen naar fietsers
-    const stdVervoer=STD_VERVOER.find(r=>r.school===k.afk&&r.loc===k.loc);
-    const basisVervoer=stdVervoer?.v||"bus";
-    const isLoper=k.vervoer==="lopen"||(k.vervoer==="zelf"&&basisVervoer==="lopen");
+  kids.filter(k=>["lopen","fiets","zelf","zelfL","zelfF"].includes(k.vervoer)).forEach(k=>{
+    // zelfL = zelfstandig lopen, zelfF = zelfstandig fietsen
+    const isLoper=k.vervoer==="lopen"||k.vervoer==="zelfL";
     if (isLoper) {
       const groep=["Panhuys","Hasselbraam"].includes(k.afk)?"Panhuys + Hasselbraam":k.afk;
       const gId="L_"+groep;
       if (!lopers[gId]) lopers[gId]={id:gId,label:groep,type:"lopen",kleur:"#111827",kids:[],opmerking:null};
       lopers[gId].kids.push(k);
     } else {
-      // "zelf" bij fietsscholen → fietsers (met Z markering)
-      const gId=["Nijenoert","Regenboog"].includes(k.afk)?"F_r1":["Stapsteen","Springplank"].includes(k.afk)?"F_r2":"F_"+k.afk;
-      const label=gId==="F_r1"?"Nijenoert → Regenboog":gId==="F_r2"?"Stapsteen → Springplank":k.afk;
+      // fiets/zelf/zelfF → fietsers
+      const gId=["Nijenoert","Regenboog"].includes(k.afk)?"F_r1":["Stapsteen","Springplank"].includes(k.afk)?"F_r2":["Panhuys","Hasselbraam"].includes(k.afk)?"F_ph":"F_"+k.afk;
+      const label=gId==="F_r1"?"Nijenoert → Regenboog":gId==="F_r2"?"Stapsteen → Springplank":gId==="F_ph"?"Panhuys + Hasselbraam":k.afk;
       if (!fietsers[gId]) fietsers[gId]={id:gId,label,type:"fiets",kleur:"#dc2626",kids:[]};
       fietsers[gId].kids.push(k);
     }
@@ -411,16 +420,16 @@ export default function App() {
       <div style={{display:"inline-flex",alignItems:"center",gap:3,background:bg,color:fg,
         border:"1px solid "+(L?.border||"#ccc"),borderRadius:5,padding:"3px 7px",fontSize:12,fontWeight:"bold"}}>
         {kortNaam(k.naam)}
-        {k.vervoer==="zelf"&&<span style={{fontSize:9,opacity:0.8}}>(Z)</span>}
+        {(k.vervoer==="zelf"||k.vervoer==="zelfL"||k.vervoer==="zelfF")&&<span style={{fontSize:9,opacity:0.8}}>(Z)</span>}
         <span style={{fontSize:9,opacity:0.7,fontWeight:"normal"}}>{k.loc}</span>
         {metKnoppen&&(
           <div style={{display:"flex",gap:1,marginLeft:2}}>
-            {["bus","lopen","fiets"].map(v=>(
+            {[["bus","B"],["lopen","L"],["fiets","F"],["zelfL","ZL"],["zelfF","ZF"]].map(([v,lbl])=>(
               <button key={v} onClick={()=>setV(k.id,v)}
                 style={{padding:"0 3px",borderRadius:2,border:"none",
                   background:k.vervoer===v?"rgba(0,0,0,0.35)":"rgba(0,0,0,0.12)",
                   color:"inherit",cursor:"pointer",fontSize:8,fontFamily:"inherit"}}>
-                {V_LABEL[v][0]}
+                {lbl}
               </button>
             ))}
             <button onClick={()=>setVerplaatsKind({kindId:k.id})} title="Naar andere bus"
@@ -642,9 +651,11 @@ export default function App() {
                           <select onChange={e=>{if(!e.target.value)return;voegSamen(rit.id,e.target.value);e.target.value="";}} defaultValue=""
                             style={{fontSize:10,border:"none",borderRadius:4,padding:"1px 4px",fontFamily:"inherit",background:"rgba(255,255,255,0.9)",color:"#111827"}}>
                             <option value="">⊕ Samenvoegen</option>
-                            {rittenRaw.filter(r=>r.id!==rit.id&&!(samen[dag]||{})[r.id]).map(r=><option key={r.id} value={r.id}>{r.label}</option>)}
+                            {rittenRaw.filter(r=>r.id!==rit.id&&!(samen[dag]||{})[r.id]&&!(samen[dag]||{})[rit.id]).map(r=><option key={r.id} value={r.id}>{r.label}</option>)}
                           </select>
-                          {(samen[dag]||{})[rit.id]&&<button onClick={()=>maakLosSamen(rit.id)} style={{background:"rgba(255,255,255,0.15)",border:"none",color:"#fff",borderRadius:4,padding:"1px 6px",cursor:"pointer",fontSize:10}}>✕ los</button>}
+                          {Object.entries(samen[dag]||{}).filter(([,v])=>v===rit.id).map(([kindId])=>(
+                            <button key={kindId} onClick={()=>maakLosSamen(kindId)} style={{background:"rgba(255,255,255,0.15)",border:"none",color:"#fff",borderRadius:4,padding:"1px 6px",cursor:"pointer",fontSize:10}}>✕ los</button>
+                          ))}
                           <span style={{background:"rgba(0,0,0,0.2)",borderRadius:20,padding:"1px 8px",fontSize:11,fontWeight:"bold"}}>{rit.kinderen.length}/{BUS_CAP}</span>
                         </div>
                       </div>
@@ -738,16 +749,15 @@ export default function App() {
                                       const L=LOCATIES[k.loc];
                                       return(
                                         <div key={k.id} style={{display:"inline-flex",alignItems:"center",gap:3,
-                                          background:k.vervoer==="zelf"?"#6b7280":L?.kleur,
-                                          color:k.vervoer==="zelf"?"#fff":L?.tekstKleur,
-                                          border:"1px solid "+(L?.border||"#ccc"),borderRadius:5,padding:"2px 7px",fontSize:12,fontWeight:"bold"}}>
+                                          background:"#fff",color:"#111827",
+                                          border:"2px solid "+(L?.border||"#ccc"),borderRadius:5,padding:"2px 7px",fontSize:12,fontWeight:"bold"}}>
                                           {kortNaam(k.naam)}
-                                          {k.vervoer==="zelf"&&<span style={{fontSize:9,opacity:0.85}}>(Z)</span>}
-                                          <span style={{background:LOCATIES[k.loc]?.kleur,color:LOCATIES[k.loc]?.tekstKleur,border:"1px solid "+(LOCATIES[k.loc]?.border||"#ccc"),borderRadius:3,padding:"0 4px",fontSize:8,fontWeight:"bold"}}>{k.loc}</span>
-                                          <button onClick={()=>setV(k.id,k.vervoer==="zelf"?"lopen":"zelf")}
-                                            title={k.vervoer==="zelf"?"Terug naar lopen":"Zelfstandig lopen"}
-                                            style={{background:k.vervoer==="zelf"?"#16a34a":"transparent",border:"1px solid rgba(255,255,255,0.4)",color:"#fff",borderRadius:3,padding:"0 4px",cursor:"pointer",fontSize:8,fontFamily:"inherit"}}>
-                                            {k.vervoer==="zelf"?"✓ Z":"□ Z"}
+                                          {(k.vervoer==="zelfL"||k.vervoer==="zelfF"||k.vervoer==="zelf")&&<span style={{fontSize:9,color:"#6b7280"}}>(Z)</span>}
+                                          <span style={{background:LOCATIES[k.loc]?.kleur,color:LOCATIES[k.loc]?.tekstKleur,border:"1px solid "+(LOCATIES[k.loc]?.border||"#ccc"),borderRadius:3,padding:"1px 5px",fontSize:9,fontWeight:"bold"}}>{k.loc}</span>
+                                          <button onClick={()=>setV(k.id,k.vervoer==="zelfL"?"lopen":"zelfL")}
+                                            title={k.vervoer==="zelfL"?"Terug naar lopen":"Zelfstandig lopen"}
+                                            style={{background:k.vervoer==="zelfL"?"#16a34a":"transparent",border:"1px solid rgba(255,255,255,0.4)",color:"#fff",borderRadius:3,padding:"0 4px",cursor:"pointer",fontSize:8,fontFamily:"inherit"}}>
+                                            {k.vervoer==="zelfL"?"✓ ZL":"□ ZL"}
                                           </button>
                                           <button onClick={()=>setV(k.id,"bus")} style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 4px",cursor:"pointer",fontSize:9}}>🚐</button>
                                         </div>
@@ -827,11 +837,12 @@ export default function App() {
                                           color:k.vervoer==="zelf"?"#fff":L?.tekstKleur,
                                           border:"1px solid "+(L?.border||"#ccc"),borderRadius:5,padding:"2px 7px",fontSize:12,fontWeight:"bold"}}>
                                           {kortNaam(k.naam)}
-                                          {k.vervoer==="zelf"&&<span style={{fontSize:9,opacity:0.8}}>(Z)</span>}
+                                          {(k.vervoer==="zelf"||k.vervoer==="zelfL"||k.vervoer==="zelfF")&&<span style={{fontSize:9,opacity:0.8}}>(Z)</span>}
                                           <span style={{background:LOCATIES[k.loc]?.kleur,color:LOCATIES[k.loc]?.tekstKleur,border:"1px solid "+(LOCATIES[k.loc]?.border||"#ccc"),borderRadius:3,padding:"0 4px",fontSize:8,fontWeight:"bold"}}>{k.loc}</span>
-                                          <button onClick={()=>setV(k.id,k.vervoer==="zelf"?"fiets":"zelf")}
-                                            style={{background:k.vervoer==="zelf"?"#16a34a":"transparent",border:"1px solid rgba(255,255,255,0.4)",color:"#fff",borderRadius:3,padding:"0 5px",cursor:"pointer",fontSize:8,fontFamily:"inherit",lineHeight:1.5}}>
-                                            {k.vervoer==="zelf"?"✓ Zelf":"□ Zelf"}
+                                          <button onClick={()=>setV(k.id,k.vervoer==="zelfF"?"fiets":"zelfF")}
+                                            title="Zelfstandig fietsen"
+                                            style={{background:k.vervoer==="zelfF"?"#16a34a":"transparent",border:"1px solid rgba(255,255,255,0.4)",color:"#fff",borderRadius:3,padding:"0 4px",cursor:"pointer",fontSize:8,fontFamily:"inherit",lineHeight:1.5}}>
+                                            {k.vervoer==="zelfF"?"✓ ZF":"□ ZF"}
                                           </button>
                                           <button onClick={()=>setV(k.id,"lopen")} title="Naar lopers" style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 3px",cursor:"pointer",fontSize:9}}>🚶</button>
                                           <button onClick={()=>setV(k.id,"bus")} style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 3px",cursor:"pointer",fontSize:9}}>🚐</button>
