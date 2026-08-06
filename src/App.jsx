@@ -306,6 +306,8 @@ export default function App() {
   const[stopTijden,setStopTijden]=useState({}); // {dag: {ritId_stopIdx: tijd}}
   const[verplaatsKind,setVerplaatsKind]=useState(null);
   const[exportData,setExportData]=useState(null);
+  const[pdfLaden,setPdfLaden]=useState(false);
+  const[pdfKlaar,setPdfKlaar]=useState(false);
   const[impSt,setImpSt]=useState(null);
   const[nieuweNaam,setNN]=useState("");
   const[activiteiten,setAct]=useState([
@@ -380,6 +382,45 @@ export default function App() {
   });
   const groepen=buildGroepen(kids);
 
+  async function genereerPDF() {
+    setPdfLaden(true); setPdfKlaar(false);
+    try {
+      const jsonData = exporteerData();
+      const prompt = `Je bent een PDF-generator voor De Jonge Wereld BSO Westerkwartier.
+Maak een Python ReportLab script dat een rittenlijst PDF genereert.
+Gebruik EXACT deze stijl:
+- A4, marges 10mm, output: /mnt/user-data/outputs/rittenlijst_${DAYS[dag]}.pdf
+- Header: #1e1b4b donkerblauw, witte tekst
+- Per rit: gekleurde header (rit.kleur), kind-badges met WL=#e5e7eb zwart / SL=#6b7280 wit / OL=#16a34a wit
+- Lopers: #111827 zwart, groepen naast elkaar max 3 per rij
+- Fietsers: #dc2626 rood
+- Activiteiten: tabel onderaan
+- Filter tijden bij lopers/fietsers: alleen HH:MM formaat tonen
+Output ALLEEN Python code, geen uitleg, geen backticks.
+
+DATA:
+${jsonData}`;
+
+      const resp = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          model: "claude-sonnet-4-6",
+          max_tokens: 8000,
+          messages: [{role: "user", content: prompt}]
+        })
+      });
+      const result = await resp.json();
+      const code = result.content?.[0]?.text || "";
+      if (!code || code.length < 100) { setPdfLaden(false); return; }
+      setExportData(code);
+      setPdfKlaar(true);
+    } catch(e) {
+      console.error(e);
+    }
+    setPdfLaden(false);
+  }
+
   function exporteerData() {
     const data={
       dag:DAYS[dag],
@@ -387,7 +428,7 @@ export default function App() {
       bijzonderheden:bijz,
       opvangWL:aanNamen("WL").join(", "),opvangSL:aanNamen("SL").join(", "),opvangOL:aanNamen("OL").join(", "),
       fietsen:[...new Set(kids.filter(k=>["fiets","zelf"].includes(k.vervoer)).map(k=>k.afk))].sort()
-        .map(s=>({school:s,rijders:kids.filter(k=>["fiets","zelf"].includes(k.vervoer)&&k.afk===s).length,aantal:fietsen[dag]?.[s]||"?"})),
+        .map(s=>{const auto=kids.filter(k=>["fiets","zelf","zelfF"].includes(k.vervoer)&&k.afk===s).length;return{school:s,rijders:auto,aantal:fietsen[dag]?.[s]||auto};}),
       ritten:ritten.map(rit=>({
         label:rit.label,chauffeur:getChauf(rit.id)?.naam||"",kleur:rit.kleur,
         opmerking:rit.opmerking||"",ritOpmerking:ritOpm[dag]?.[rit.id]||"",
@@ -553,14 +594,15 @@ export default function App() {
                       <div style={{marginTop:8,border:"1px solid #e5e7eb",borderRadius:7,overflow:"hidden"}}>
                         <div style={{background:"#f9fafb",padding:"4px 10px",fontSize:10,fontWeight:"bold",color:"#6b7280",borderBottom:"1px solid #e5e7eb",textTransform:"uppercase",letterSpacing:1}}>Fietsen neerzetten</div>
                         {fs.map(school=>{
-                          const n=kids.filter(k=>["fiets","zelf"].includes(k.vervoer)&&k.afk===school).length;
+                          const n=kids.filter(k=>["fiets","zelf","zelfF"].includes(k.vervoer)&&k.afk===school).length;
+                          const handmatig=fietsen[dag]?.[school];
                           return(
                             <div key={school} style={{display:"flex",alignItems:"center",gap:8,padding:"4px 10px",borderBottom:"1px solid #f3f4f6"}}>
                               <span style={{flex:1,fontSize:12,fontWeight:"bold"}}>{school}</span>
-                              <span style={{fontSize:11,color:"#9ca3af"}}>{n}x</span>
-                              <input type="number" min={0} max={99} value={fietsen[dag]?.[school]??""} onChange={e=>setFietsen(p=>({...p,[dag]:{...(p[dag]||{}),[school]:e.target.value}}))}
-                                placeholder="0" style={{width:44,border:"1px solid #e5e7eb",borderRadius:5,padding:"2px 6px",fontSize:12,fontFamily:"inherit",textAlign:"center"}}/>
-                              <span style={{fontSize:10,color:"#6b7280"}}>🚲</span>
+                              <span style={{fontSize:11,color:"#16a34a",fontWeight:"bold"}}>🚲 {handmatig||n}</span>
+                              <input type="number" min={0} max={99} value={handmatig??""} onChange={e=>setFietsen(p=>({...p,[dag]:{...(p[dag]||{}),[school]:e.target.value||null}}))}
+                                placeholder={String(n)} title="Pas aan indien nodig"
+                                style={{width:44,border:"1px solid #e5e7eb",borderRadius:5,padding:"2px 6px",fontSize:11,fontFamily:"inherit",textAlign:"center",color:"#9ca3af"}}/>
                             </div>
                           );
                         })}
@@ -606,15 +648,16 @@ export default function App() {
                   <div style={{fontSize:11,color:"#9ca3af",textAlign:"center",marginBottom:12}}>{busKids.length} met bus · {ritten.length} ritten</div>
                   <div style={{paddingTop:12,borderTop:"1px solid #e5e7eb"}}>
                     <div style={{fontWeight:"bold",fontSize:11,color:"#6b7280",marginBottom:6,textTransform:"uppercase",letterSpacing:1}}>PDF genereren</div>
-                    <button onClick={()=>setExportData(exporteerData())}
-                      style={{width:"100%",background:"#ea580c",border:"none",color:"#fff",padding:"8px 14px",borderRadius:7,cursor:"pointer",fontFamily:"inherit",fontWeight:"bold",fontSize:12,marginBottom:6}}>
-                      📋 Exporteer data voor PDF
+                    <button onClick={genereerPDF} disabled={pdfLaden}
+                      style={{width:"100%",background:pdfLaden?"#9ca3af":"#ea580c",border:"none",color:"#fff",padding:"8px 14px",borderRadius:7,cursor:pdfLaden?"not-allowed":"pointer",fontFamily:"inherit",fontWeight:"bold",fontSize:12,marginBottom:6,display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
+                      {pdfLaden?<><span style={{display:"inline-block",width:12,height:12,border:"2px solid #fff",borderTopColor:"transparent",borderRadius:"50%",animation:"spin 0.8s linear infinite"}}/> PDF genereren...</>:"📄 Genereer PDF"}
                     </button>
-                    {exportData&&(
+                    <style>{"@keyframes spin{to{transform:rotate(360deg)}}"}</style>
+                    {pdfKlaar&&exportData&&(
                       <div style={{background:"#f0fdf4",border:"1px solid #16a34a",borderRadius:7,padding:8}}>
-                        <div style={{fontSize:10,color:"#15803d",fontWeight:"bold",marginBottom:4}}>✓ Klik op de tekst om te kopiëren:</div>
-                        <textarea readOnly rows={3} value={"Maak een PDF van deze rittenlijst en sla op als PDF bestand:\n\n"+exportData}
-                          onClick={e=>{e.target.select();try{document.execCommand("copy");alert("✓ Gekopieerd!");}catch(err){}}}
+                        <div style={{fontSize:10,color:"#15803d",fontWeight:"bold",marginBottom:4}}>✓ Code klaar! Kopieer en voer uit in Claude:</div>
+                        <textarea readOnly rows={3} value={exportData}
+                          onClick={e=>{e.target.select();try{document.execCommand("copy");alert("✓ Gekopieerd! Plak in Claude chat en vraag om uit te voeren.");}catch(err){}}}
                           style={{width:"100%",fontSize:9,border:"1px solid #bbf7d0",borderRadius:5,padding:6,fontFamily:"monospace",background:"#fff",boxSizing:"border-box",cursor:"pointer",resize:"none"}}/>
                       </div>
                     )}
@@ -656,7 +699,9 @@ export default function App() {
                           {Object.entries(samen[dag]||{}).filter(([,v])=>v===rit.id).map(([kindId])=>(
                             <button key={kindId} onClick={()=>maakLosSamen(kindId)} style={{background:"rgba(255,255,255,0.15)",border:"none",color:"#fff",borderRadius:4,padding:"1px 6px",cursor:"pointer",fontSize:10}}>✕ los</button>
                           ))}
-                          <span style={{background:"rgba(0,0,0,0.2)",borderRadius:20,padding:"1px 8px",fontSize:11,fontWeight:"bold"}}>{rit.kinderen.length}/{BUS_CAP}</span>
+                          <span style={{background:rit.kinderen.length>BUS_CAP?"#dc2626":"rgba(0,0,0,0.2)",borderRadius:20,padding:"1px 8px",fontSize:11,fontWeight:"bold"}}>
+                            {rit.kinderen.length>BUS_CAP?"⚠ ":""}{rit.kinderen.length}/{BUS_CAP}
+                          </span>
                         </div>
                       </div>
                       {/* Opmerking per rit */}
@@ -1013,4 +1058,5 @@ export default function App() {
       </div>
     </div>
   );
+}
 }
