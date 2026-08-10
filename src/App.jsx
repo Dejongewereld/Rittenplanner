@@ -24,7 +24,7 @@ const AFKORT = {
   "Jenaplanschool 't Sterrenpad":"Sterrenpad","Samenwerkingsschool de Klimboom":"Klimboom",
 };
 const STD_VERVOER = [
-  {school:"Stapsteen",loc:"SL",v:"lopen"},{school:"Stapsteen",loc:"WL",v:"lopen"},
+  {school:"Stapsteen",loc:"SL",v:"lopen"},{school:"Stapsteen",loc:"WL",v:"lopen"},{school:"Violier",loc:"WL",v:"bus"},
   {school:"Nijenoert",loc:"SL",v:"lopen"},{school:"Nijenoert",loc:"WL",v:"lopen"},
   {school:"Springplank",loc:"SL",v:"lopen"},{school:"Panhuys",loc:"OL",v:"lopen"},
   {school:"Hasselbraam",loc:"OL",v:"lopen"},{school:"Stapsteen",loc:"OL",v:"fiets"},
@@ -35,13 +35,13 @@ const VASTE_RITTEN = [
   {id:"kg",label:"Kiss & Go → Springplank",kleur:"#ea580c",
    opmerking:"Kinderen afzetten op locatie en doorrijden naar Springplank",
    dagFilter:d=>KISS_GO_DAGEN.includes(d),
-   stops:[{tijd:"14:00",scholen:["Panhuys","Hasselbraam"],filter:k=>k.loc==="WL"},{tijd:"14:30",scholen:["Springplank"],filter:k=>true}]},
+   stops:[{tijd:"14:00",scholen:["Panhuys","Hasselbraam","Violier"],filter:k=>k.loc==="WL"},{tijd:"14:30",scholen:["Springplank"],filter:k=>true}]},
   {id:"be",label:"Beelen → Sterrenpad",kleur:"#2563eb",
    opmerking:"Kinderen afzetten op locatie en doorrijden naar Sterrenpad",
    stops:[{tijd:"14:00",scholen:["Beelen"],filter:k=>true},{tijd:"14:30",scholen:["Sterrenpad"],filter:k=>true}]},
   {id:"fl",label:"De Flint → Regenboog",kleur:"#7c3aed",
    opmerking:"Kinderen afzetten op locatie en doorrijden naar Regenboog",
-   stops:[{tijd:"14:00",scholen:["De Flint"],filter:k=>true},{tijd:"14:30",scholen:["Regenboog"],filter:(k,dag)=>!WO_DAGEN.includes(dag)&&!VR_DAGEN.includes(dag)&&k.tijd==="14:30"}]},
+   stops:[{tijd:"14:00",scholen:["De Flint"],filter:k=>true},{tijd:"14:30",scholen:["Regenboog"],filter:(k,dag)=>!WO_DAGEN.includes(dag)&&k.tijd==="14:30"}]},
   {id:"nj",label:"Nijenoert",kleur:"#0891b2",opmerking:null,
    stops:[{tijd:"14:00",scholen:["Nijenoert"],filter:k=>true}]},
   {id:"kb",label:"Klimboom",kleur:"#065f46",opmerking:"Doorrijden naar ... (per dag invullen)",
@@ -105,12 +105,14 @@ function buildRitten(busKids,dag,busOverrides) {
   const ritten=[];
 
   // busOverrides: {kindId: ritDefId} — kind gaat naar specifieke rit
-  const overrideMap = busOverrides||{};
+  // overrideMap: {kindId: ritLabel} — zoek rit op label
+  const overrideLabels = busOverrides||{};
+  const overrideMap = {}; // wordt gevuld na ritten aanmaken
 
   for (const def of VASTE_RITTEN) {
     if (def.dagFilter&&!def.dagFilter(dag)) continue;
     const stopKids=def.stops.map(s=>({...s,
-      gevonden:busKids.filter(k=>s.scholen.includes(k.afk)&&s.filter(k,dag)&&!gebruikt.has(k.id)&&!overrideMap[k.id])
+      gevonden:busKids.filter(k=>s.scholen.includes(k.afk)&&s.filter(k,dag)&&!gebruikt.has(k.id)&&!overrideLabels[k.id])
     }));
     const alle=stopKids.flatMap(s=>s.gevonden);
     if (!alle.length) continue;
@@ -139,10 +141,10 @@ function buildRitten(busKids,dag,busOverrides) {
   }
 
   // PH + Hasselbraam + Regenboog overloop
-  const phVrij=busKids.filter(k=>["Panhuys","Hasselbraam"].includes(k.afk)&&!gebruikt.has(k.id)&&!overrideMap[k.id]);
+  const phVrij=busKids.filter(k=>["Panhuys","Hasselbraam"].includes(k.afk)&&!gebruikt.has(k.id)&&!overrideLabels[k.id]);
   // Op woensdag rijdt de wosp rit Regenboog al — PH rit pakt geen Regenboog op
   // Op vrijdag: Regenboog 12:00 rit pakt ze op, 14:30 nog steeds via PH rit
-  const regVrij=WO_DAGEN.includes(dag)?[]:busKids.filter(k=>k.afk==="Regenboog"&&!gebruikt.has(k.id)&&!overrideMap[k.id]);
+  const regVrij=WO_DAGEN.includes(dag)?[]:busKids.filter(k=>k.afk==="Regenboog"&&!gebruikt.has(k.id)&&!overrideLabels[k.id]);
   let regIdx=0;
   const nPhBussen=Math.max(Math.ceil(phVrij.length/BUS_CAP),regVrij.length>0?1:0);
   for (let b=0;b<nPhBussen;b++) {
@@ -168,7 +170,7 @@ function buildRitten(busKids,dag,busOverrides) {
   }
 
   // Vrije buskids
-  const vrij=busKids.filter(k=>!gebruikt.has(k.id)&&!overrideMap[k.id]);
+  const vrij=busKids.filter(k=>!gebruikt.has(k.id)&&!overrideLabels[k.id]);
   if (vrij.length) {
     const per14={},per1430={};
     vrij.forEach(k=>{if(k.tijd==="14:00"){if(!per14[k.afk])per14[k.afk]=[];per14[k.afk].push(k);}
@@ -190,12 +192,11 @@ function buildRitten(busKids,dag,busOverrides) {
         ritten.push({id:"b"+nr,label:"Bus "+nr,kleur:"#374151",opmerking:null,stops:[{tijd:"14:30",scholen:[s],kids:l}],kinderen:l});nr++;}});
   }
 
-  // Override kids: voeg toe aan de eerste stop van de gekozen rit
-  busKids.filter(k=>overrideMap[k.id]&&!gebruikt.has(k.id)).forEach(k=>{
-    const rit=ritten.find(r=>r.id===overrideMap[k.id]);
-    if (rit) {
-      const eersteStop=rit.stops[0];
-      if (eersteStop) eersteStop.kids.push(k);
+  // Override kids: voeg toe aan gekozen rit op basis van label
+  busKids.filter(k=>overrideLabels[k.id]&&!gebruikt.has(k.id)).forEach(k=>{
+    const rit=ritten.find(r=>r.label===overrideLabels[k.id]);
+    if(rit){
+      rit.stops[0].kids.push(k);
       rit.kinderen.push(k);
       gebruikt.add(k.id);
     }
@@ -233,17 +234,13 @@ function buildEffectief(ritten,samengevoegd,dag) {
     const gekoppeld=gr?.kids||[];
 
     if (gekoppeld.length) {
-      const alleStops=rit.stops.map(s=>({tijd:s.tijd,scholen:[...s.scholen],kids:[...s.kids]}));
+      // Stops ALTIJD apart houden — nooit samenvoegen op tijd
+      // Zo blijven kinderen onder hun eigen school staan
+      const alleStops=[...rit.stops.map(s=>({tijd:s.tijd,scholen:[...s.scholen],kids:[...s.kids],vanRit:rit.label}))];
       const alleKind=[...rit.kinderen];
       gekoppeld.forEach(r=>{
         r.stops.forEach(s=>{
-          const bestaand=alleStops.find(as=>as.tijd===s.tijd);
-          if(bestaand){
-            s.scholen.forEach(sc=>{if(!bestaand.scholen.includes(sc))bestaand.scholen.push(sc);});
-            bestaand.kids=[...bestaand.kids,...s.kids];
-          } else {
-            alleStops.push({tijd:s.tijd,scholen:[...s.scholen],kids:[...s.kids]});
-          }
+          alleStops.push({tijd:s.tijd,scholen:[...s.scholen],kids:[...s.kids],vanRit:r.label});
         });
         alleKind.push(...r.kinderen);
       });
@@ -269,8 +266,10 @@ function buildGroepen(kids) {
       lopers[gId].kids.push(k);
     } else {
       // fiets/zelf/zelfF → fietsers
-      const gId=["Nijenoert","Regenboog"].includes(k.afk)?"F_r1":["Stapsteen","Springplank"].includes(k.afk)?"F_r2":["Panhuys","Hasselbraam"].includes(k.afk)?"F_ph":"F_"+k.afk;
-      const label=gId==="F_r1"?"Nijenoert → Regenboog":gId==="F_r2"?"Stapsteen → Springplank":gId==="F_ph"?"Panhuys + Hasselbraam":k.afk;
+      // Stapsteen en Springplank blijven APART als fietsgroepen
+      // Ze kunnen via ⊕ samenvoegen worden gekoppeld als gewenst
+      const gId=["Nijenoert","Regenboog"].includes(k.afk)?"F_r1":["Panhuys","Hasselbraam"].includes(k.afk)?"F_ph":"F_"+k.afk;
+      const label=gId==="F_r1"?"Nijenoert → Regenboog":gId==="F_ph"?"Panhuys + Hasselbraam":k.afk;
       if (!fietsers[gId]) fietsers[gId]={id:gId,label,type:"fiets",kleur:"#dc2626",kids:[]};
       fietsers[gId].kids.push(k);
     }
@@ -284,10 +283,10 @@ export default function App() {
   const[kdPD,setKdPD]=useState({});
   const[pers,setPers]=useState([
     {id:1,naam:"Jaap"},{id:2,naam:"Roos"},{id:3,naam:"Wim"},{id:4,naam:"Wendy"},
-    {id:5,naam:"Marc"},{id:6,naam:"Joyce"},{id:7,naam:"Sem"},{id:8,naam:"Nikita"},
+    {id:5,naam:"Marc"},{id:7,naam:"Sem"},{id:8,naam:"Nikita"},
     {id:9,naam:"Janine"},{id:10,naam:"Natascha"},{id:11,naam:"Marijke"},{id:12,naam:"Nynke"},
     {id:13,naam:"Ilse B."},{id:14,naam:"Axinja"},{id:15,naam:"Zoya"},{id:16,naam:"Ziggy"},
-    {id:17,naam:"Mettari"},{id:18,naam:"Sven"},{id:19,naam:"Harry Jan"},{id:20,naam:"Carlijn"},{id:21,naam:"Emma"},{id:22,naam:"Tessa"},
+    {id:17,naam:"Mettari"},{id:18,naam:"Sven"},{id:19,naam:"Harry Jan"},{id:20,naam:"Carlijn"},{id:21,naam:"Emma"},{id:22,naam:"Tessa"},{id:23,naam:"Tineke"},{id:24,naam:"Pieter"},{id:25,naam:"Miranda"},
   ]);
   const[aanwezig,setAanwezig]=useState({});
   const[chauf,setChauf]=useState({});
@@ -307,6 +306,8 @@ export default function App() {
   const[verplaatsKind,setVerplaatsKind]=useState(null);
   const[exportData,setExportData]=useState(null);
   const[pdfLaden,setPdfLaden]=useState(false);
+  const[eigenFiets,setEigenFiets]=useState(new Set()); // namen van kinderen met eigen fiets
+  const[eigenFietsUit,setEigenFietsUit]=useState({}); // {dag: Set} tijdelijk uitgeschakeld
   const[pdfKlaar,setPdfKlaar]=useState(false);
   const[impSt,setImpSt]=useState(null);
   const[nieuweNaam,setNN]=useState("");
@@ -352,7 +353,7 @@ export default function App() {
         const wb=XLSX.read(new Uint8Array(ev.target.result),{type:"array"});
         const k=parseXLSX(wb,dag);
         if(!k.length){setImpSt("leeg");return;}
-        setKdPD(p=>({...p,[dag]:k}));setImpSt({n:k.length});setTab("ritten");
+        setKdPD(p=>({...p,[dag]:k}));setBusOverrides(p=>({...p,[dag]:{}}));setImpSt({n:k.length});setTab("ritten");
       }catch(err){console.error(err);setImpSt("fout");}
     };
     r.onerror=()=>setImpSt("fout");
@@ -381,6 +382,11 @@ export default function App() {
     return tA.localeCompare(tB);
   });
   const groepen=buildGroepen(kids);
+
+  // Helper: zoek rit op label
+  function vindRitOpLabel(label) {
+    return rittenRaw.find(r=>r.label===label)||null;
+  }
 
   async function genereerPDF() {
     setPdfLaden(true); setPdfKlaar(false);
@@ -496,7 +502,7 @@ ${jsonData}`;
             <div style={{display:"flex",flexDirection:"column",gap:6,marginBottom:16}}>
               {rittenRaw.map(rit=>(
                 <button key={rit.id} onClick={()=>{
-                  setBusOverrides(p=>({...p,[dag]:{...(p[dag]||{}),[verplaatsKind.kindId]:rit.id}}));
+                  setBusOverrides(p=>({...p,[dag]:{...(p[dag]||{}),[verplaatsKind.kindId]:rit.label}}));
                   setVerplaatsKind(null);
                 }} style={{background:rit.kleur,color:"#fff",border:"none",borderRadius:7,padding:"8px 12px",
                   cursor:"pointer",fontFamily:"inherit",fontSize:13,textAlign:"left",fontWeight:"bold"}}>
@@ -690,7 +696,15 @@ ${jsonData}`;
                             <option value="">— Chauffeur —</option>
                             {beschikbaar.map(p=><option key={p.id} value={p.id}>{p.naam}</option>)}
                           </select>
-                          {c&&<span style={{fontSize:11,fontWeight:"bold",background:"rgba(255,255,255,0.2)",borderRadius:4,padding:"1px 6px"}}>✓ {c.naam}</span>}
+                          {c&&<><span style={{fontSize:11,fontWeight:"bold",background:"rgba(255,255,255,0.2)",borderRadius:4,padding:"1px 6px"}}>✓ {c.naam}</span>
+                          <button onClick={()=>setChaufId(rit.id,null)} style={{background:"none",border:"none",color:"rgba(255,255,255,0.6)",cursor:"pointer",fontSize:11,padding:"0 2px"}}>✕</button></>}
+                          <select value={begel[dag]?.[rit.id]||""} onChange={e=>setBegelId(rit.id,e.target.value?Number(e.target.value):null)}
+                            style={{fontSize:12,border:"none",borderRadius:5,padding:"2px 6px",fontFamily:"inherit",background:"rgba(255,255,255,0.9)",color:"#111827"}}>
+                            <option value="">— Begeleider —</option>
+                            {beschikbaar.map(p=><option key={p.id} value={p.id}>{p.naam}</option>)}
+                          </select>
+                          {getBegel(rit.id)&&<><span style={{fontSize:11,fontWeight:"bold",background:"rgba(255,255,255,0.2)",borderRadius:4,padding:"1px 6px"}}>✓ {getBegel(rit.id).naam}</span>
+                          <button onClick={()=>setBegelId(rit.id,null)} style={{background:"none",border:"none",color:"rgba(255,255,255,0.6)",cursor:"pointer",fontSize:11,padding:"0 2px"}}>✕</button></>}
                           <select onChange={e=>{if(!e.target.value)return;voegSamen(rit.id,e.target.value);e.target.value="";}} defaultValue=""
                             style={{fontSize:10,border:"none",borderRadius:4,padding:"1px 4px",fontFamily:"inherit",background:"rgba(255,255,255,0.9)",color:"#111827"}}>
                             <option value="">⊕ Samenvoegen</option>
@@ -797,6 +811,8 @@ ${jsonData}`;
                                           background:"#fff",color:"#111827",
                                           border:"2px solid "+(L?.border||"#ccc"),borderRadius:5,padding:"2px 7px",fontSize:12,fontWeight:"bold"}}>
                                           {kortNaam(k.naam)}
+                                           {eigenFiets.has(k.naam)&&!(eigenFietsUit[dag]||new Set()).has(k.naam)&&<span style={{background:"#d97706",color:"#fff",borderRadius:3,padding:"0 4px",fontSize:8,fontWeight:"bold"}}>🚲EF</span>}
+                                           {eigenFiets.has(k.naam)&&(eigenFietsUit[dag]||new Set()).has(k.naam)&&<span style={{background:"#6b7280",color:"#fff",borderRadius:3,padding:"0 4px",fontSize:8,fontWeight:"bold"}}>✕EF</span>}
                                           {(k.vervoer==="zelfL"||k.vervoer==="zelfF"||k.vervoer==="zelf")&&<span style={{fontSize:9,color:"#6b7280"}}>(Z)</span>}
                                           <span style={{background:LOCATIES[k.loc]?.kleur,color:LOCATIES[k.loc]?.tekstKleur,border:"1px solid "+(LOCATIES[k.loc]?.border||"#ccc"),borderRadius:3,padding:"1px 5px",fontSize:9,fontWeight:"bold"}}>{k.loc}</span>
                                           <button onClick={()=>setV(k.id,k.vervoer==="zelfL"?"lopen":"zelfL")}
@@ -804,7 +820,7 @@ ${jsonData}`;
                                             style={{background:k.vervoer==="zelfL"?"#16a34a":"transparent",border:"1px solid rgba(255,255,255,0.4)",color:"#fff",borderRadius:3,padding:"0 4px",cursor:"pointer",fontSize:8,fontFamily:"inherit"}}>
                                             {k.vervoer==="zelfL"?"✓ ZL":"□ ZL"}
                                           </button>
-                                          <button onClick={()=>setV(k.id,"bus")} style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 4px",cursor:"pointer",fontSize:9}}>🚐</button>
+                                          <button onClick={()=>{setV(k.id,"bus");setVerplaatsKind({kindId:k.id});}} title="Verplaats naar bus" style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 4px",cursor:"pointer",fontSize:9}}>🚐</button>
                                         </div>
                                       );
                                     })}
@@ -889,8 +905,22 @@ ${jsonData}`;
                                             style={{background:k.vervoer==="zelfF"?"#16a34a":"transparent",border:"1px solid rgba(255,255,255,0.4)",color:"#fff",borderRadius:3,padding:"0 4px",cursor:"pointer",fontSize:8,fontFamily:"inherit",lineHeight:1.5}}>
                                             {k.vervoer==="zelfF"?"✓ ZF":"□ ZF"}
                                           </button>
+                                          <button
+                                            onClick={()=>setEigenFiets(p=>{const s=new Set(p);s.has(k.naam)?s.delete(k.naam):s.add(k.naam);return s;})}
+                                            title={eigenFiets.has(k.naam)?"Heeft altijd eigen fiets — klik om permanent te verwijderen":"Markeer als eigen fiets"}
+                                            style={{background:eigenFiets.has(k.naam)?"#d97706":"transparent",border:"1px solid rgba(255,255,255,0.4)",color:"#fff",borderRadius:3,padding:"0 4px",cursor:"pointer",fontSize:8,fontFamily:"inherit",lineHeight:1.5}}>
+                                            {eigenFiets.has(k.naam)?"🚲 EF":"□ EF"}
+                                          </button>
+                                          {eigenFiets.has(k.naam)&&(
+                                            <button
+                                              onClick={()=>setEigenFietsUit(p=>{const s=new Set(p[dag]||[]);s.has(k.naam)?s.delete(k.naam):s.add(k.naam);return{...p,[dag]:s};})}
+                                              title={(eigenFietsUit[dag]||new Set()).has(k.naam)?"Vandaag WEL eigen fiets":"Vandaag GEEN eigen fiets"}
+                                              style={{background:(eigenFietsUit[dag]||new Set()).has(k.naam)?"#dc2626":"rgba(0,0,0,0.2)",border:"1px solid rgba(255,255,255,0.4)",color:"#fff",borderRadius:3,padding:"0 4px",cursor:"pointer",fontSize:8,fontFamily:"inherit",lineHeight:1.5}}>
+                                              {(eigenFietsUit[dag]||new Set()).has(k.naam)?"✕ EF":"~ EF"}
+                                            </button>
+                                          )}
                                           <button onClick={()=>setV(k.id,"lopen")} title="Naar lopers" style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 3px",cursor:"pointer",fontSize:9}}>🚶</button>
-                                          <button onClick={()=>setV(k.id,"bus")} style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 3px",cursor:"pointer",fontSize:9}}>🚐</button>
+                                          <button onClick={()=>{setV(k.id,"bus");setVerplaatsKind({kindId:k.id});}} title="Verplaats naar bus" style={{background:"rgba(0,0,0,0.2)",border:"none",color:"inherit",borderRadius:3,padding:"0 3px",cursor:"pointer",fontSize:9}}>🚐</button>
                                         </div>
                                       );
                                     })}
@@ -1057,5 +1087,7 @@ ${jsonData}`;
         )}
       </div>
     </div>
+  );
+}
   );
 }
