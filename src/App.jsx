@@ -1,6 +1,18 @@
 // v2.0 - alle schaduwdraai verbeteringen
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import * as XLSX from "xlsx";
+
+// Persistente opslag in de browser — zonder dit gingen wijzigingen aan personeel/activiteiten
+// verloren zodra de pagina opnieuw laadde, want die leefden alleen in React-state.
+function laadOpgeslagen(key, standaard) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : standaard;
+  } catch { return standaard; }
+}
+function bewaarBijWijziging(key, waarde) {
+  try { localStorage.setItem(key, JSON.stringify(waarde)); } catch {}
+}
 
 const DAYS = ["Maandag","Dinsdag","Woensdag","Donderdag","Vrijdag"];
 const BUS_CAP = 8;
@@ -105,7 +117,7 @@ function buildRitten(busKids,dag,busOverrides) {
   const ritten=[];
 
   // busOverrides: {kindId: ritDefId} — kind gaat naar specifieke rit
-  // overrideMap: {kindId: ritLabel} — zoek rit op label
+  // overrideMap: {kindId: ritId} — zoek rit op stabiel id, niet op (veranderlijk) label
   const overrideLabels = busOverrides||{};
   const overrideMap = {}; // wordt gevuld na ritten aanmaken
 
@@ -130,12 +142,11 @@ function buildRitten(busKids,dag,busOverrides) {
       });
       if (!stops.length) continue;
       const ritId=b===0?def.id:def.id+"_"+(b+1);
-      // Label aanpassen op basis van gevulde stops
-      const gevuldeScholen=stops.map(s=>s.scholen.join(" + "));
-      const label=gevuldeScholen.length>1
-        ? gevuldeScholen[0]+" → "+gevuldeScholen[gevuldeScholen.length-1]
-        : gevuldeScholen[0]||def.label;
-      const opmerking=gevuldeScholen.length>1?def.opmerking:null;
+      // Gebruik altijd de vaste, nette naam van de route (bv. "Kiss & Go → Springplank")
+      // i.p.v. de losse schoolnamen aan elkaar te plakken — dat gaf verwarrende namen
+      // zoals "Panhuys + Hasselbraam + Violier" wanneer een stop meerdere scholen bevat.
+      const label=def.label;
+      const opmerking=def.opmerking;
       ritten.push({id:ritId,label,kleur:def.kleur,opmerking,stops,kinderen});
     }
   }
@@ -192,11 +203,14 @@ function buildRitten(busKids,dag,busOverrides) {
         ritten.push({id:"b"+nr,label:"Bus "+nr,kleur:"#374151",opmerking:null,stops:[{tijd:"14:30",scholen:[s],kids:l}],kinderen:l});nr++;}});
   }
 
-  // Override kids: voeg toe aan gekozen rit op basis van label
+  // Override kids: voeg toe aan gekozen rit op basis van rit-id (stabiel, in tegenstelling tot het label)
   busKids.filter(k=>overrideLabels[k.id]&&!gebruikt.has(k.id)).forEach(k=>{
-    const rit=ritten.find(r=>r.label===overrideLabels[k.id]);
+    const rit=ritten.find(r=>r.id===overrideLabels[k.id]);
     if(rit){
-      rit.stops[0].kids.push(k);
+      // Zet het kind in de stop die bij zijn eigen school hoort (niet altijd de eerste stop!),
+      // val terug op de laatste stop (eindbestemming) als zijn school nergens in deze rit voorkomt.
+      const passendeStop=rit.stops.find(s=>s.scholen.includes(k.afk))||rit.stops[rit.stops.length-1];
+      if(passendeStop) passendeStop.kids.push(k);
       rit.kinderen.push(k);
       gebruikt.add(k.id);
     }
@@ -281,13 +295,13 @@ export default function App() {
   const[tab,setTab]=useState("import");
   const[dag,setDag]=useState(0);
   const[kdPD,setKdPD]=useState({});
-  const[pers,setPers]=useState([
+  const[pers,setPers]=useState(()=>laadOpgeslagen("rp_personeel",[
     {id:1,naam:"Jaap"},{id:2,naam:"Roos"},{id:3,naam:"Wim"},{id:4,naam:"Wendy"},
     {id:5,naam:"Marc"},{id:7,naam:"Sem"},{id:8,naam:"Nikita"},
     {id:9,naam:"Janine"},{id:10,naam:"Natascha"},{id:11,naam:"Marijke"},{id:12,naam:"Nynke"},
     {id:13,naam:"Ilse B."},{id:14,naam:"Axinja"},{id:15,naam:"Zoya"},{id:16,naam:"Ziggy"},
     {id:17,naam:"Mettari"},{id:18,naam:"Sven"},{id:19,naam:"Harry Jan"},{id:20,naam:"Carlijn"},{id:21,naam:"Emma"},{id:22,naam:"Tessa"},{id:23,naam:"Tineke"},{id:24,naam:"Pieter"},{id:25,naam:"Miranda"},
-  ]);
+  ]));
   const[aanwezig,setAanwezig]=useState({});
   const[chauf,setChauf]=useState({});
   const[begel,setBegel]=useState({});
@@ -311,7 +325,7 @@ export default function App() {
   const[pdfKlaar,setPdfKlaar]=useState(false);
   const[impSt,setImpSt]=useState(null);
   const[nieuweNaam,setNN]=useState("");
-  const[activiteiten,setAct]=useState([
+  const[activiteiten,setAct]=useState(()=>laadOpgeslagen("rp_activiteiten",[
     {id:1,naam:"Gymles (ma)",locatie:"Nijenoertzaal",bsoLoc:"SL",vertrek:"16:00",start:"16:15",eind:"17:15",kinderen:"Chloe",opmerking:""},
     {id:2,naam:"Judo (ma)",locatie:"Rodenburg",bsoLoc:"OL",vertrek:"15:45",start:"16:00",eind:"",kinderen:"Bryan",opmerking:"Loopt naar de SL toe"},
     {id:3,naam:"Survival (ma)",locatie:"Boerakker",bsoLoc:"OL",vertrek:"16:00",start:"",eind:"",kinderen:"Alex",opmerking:""},
@@ -327,9 +341,13 @@ export default function App() {
     {id:13,naam:"Voetbal TLC (do)",locatie:"TLC",bsoLoc:"OL",vertrek:"17:40",start:"18:00",eind:"",kinderen:"Joaz, Dano",opmerking:""},
     {id:14,naam:"Voetbal VEV (vr)",locatie:"VEV",bsoLoc:"SL",vertrek:"15:00",start:"15:15",eind:"",kinderen:"Thijs L.",opmerking:""},
     {id:15,naam:"Hockey (vr)",locatie:"MHC Roden",bsoLoc:"SL",vertrek:"15:45",start:"16:00",eind:"17:00",kinderen:"Feline",opmerking:""},
-  ]);
+  ]));
   const[nieuweAct,setNieuweAct]=useState({naam:"",locatie:"",vertrek:"",start:"",eind:"",kinderen:"",opmerking:""});
   const fileRef=useRef();
+
+  // Personeel en activiteiten bewaren in de browser zodra ze wijzigen
+  useEffect(()=>{ bewaarBijWijziging("rp_personeel",pers); },[pers]);
+  useEffect(()=>{ bewaarBijWijziging("rp_activiteiten",activiteiten); },[activiteiten]);
 
   const kids=kdPD[dag]||[];
   const maxB=maxBus[dag]??6;
@@ -388,38 +406,14 @@ export default function App() {
     return rittenRaw.find(r=>r.label===label)||null;
   }
 
-  async function genereerPDF() {
+  function genereerPDF() {
+    // Rechtstreeks vanuit de browser de Anthropic API aanroepen kan niet zonder
+    // API-sleutel (en die hoort sowieso niet in broncode die iedereen kan lezen).
+    // Daarom: zet de dagdata klaar als JSON, plak dat in het vaste PDF-Claude-project.
     setPdfLaden(true); setPdfKlaar(false);
     try {
       const jsonData = exporteerData();
-      const prompt = `Je bent een PDF-generator voor De Jonge Wereld BSO Westerkwartier.
-Maak een Python ReportLab script dat een rittenlijst PDF genereert.
-Gebruik EXACT deze stijl:
-- A4, marges 10mm, output: /mnt/user-data/outputs/rittenlijst_${DAYS[dag]}.pdf
-- Header: #1e1b4b donkerblauw, witte tekst
-- Per rit: gekleurde header (rit.kleur), kind-badges met WL=#e5e7eb zwart / SL=#6b7280 wit / OL=#16a34a wit
-- Lopers: #111827 zwart, groepen naast elkaar max 3 per rij
-- Fietsers: #dc2626 rood
-- Activiteiten: tabel onderaan
-- Filter tijden bij lopers/fietsers: alleen HH:MM formaat tonen
-Output ALLEEN Python code, geen uitleg, geen backticks.
-
-DATA:
-${jsonData}`;
-
-      const resp = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({
-          model: "claude-sonnet-4-6",
-          max_tokens: 8000,
-          messages: [{role: "user", content: prompt}]
-        })
-      });
-      const result = await resp.json();
-      const code = result.content?.[0]?.text || "";
-      if (!code || code.length < 100) { setPdfLaden(false); return; }
-      setExportData(code);
+      setExportData(jsonData);
       setPdfKlaar(true);
     } catch(e) {
       console.error(e);
@@ -433,8 +427,8 @@ ${jsonData}`;
       datum:new Date().toLocaleDateString("nl-NL",{day:"numeric",month:"long",year:"numeric"}),
       bijzonderheden:bijz,
       opvangWL:aanNamen("WL").join(", "),opvangSL:aanNamen("SL").join(", "),opvangOL:aanNamen("OL").join(", "),
-      fietsen:[...new Set(kids.filter(k=>["fiets","zelf"].includes(k.vervoer)).map(k=>k.afk))].sort()
-        .map(s=>{const auto=kids.filter(k=>["fiets","zelf","zelfF"].includes(k.vervoer)&&k.afk===s).length;return{school:s,rijders:auto,aantal:fietsen[dag]?.[s]||auto};}),
+      fietsen:[...new Set(kids.filter(k=>["fiets","zelfF"].includes(k.vervoer)).map(k=>k.afk))].sort()
+        .map(s=>{const auto=kids.filter(k=>["fiets","zelfF"].includes(k.vervoer)&&k.afk===s).length;return{school:s,rijders:auto,aantal:fietsen[dag]?.[s]||auto};}),
       ritten:ritten.map(rit=>({
         label:rit.label,chauffeur:getChauf(rit.id)?.naam||"",kleur:rit.kleur,
         opmerking:rit.opmerking||"",ritOpmerking:ritOpm[dag]?.[rit.id]||"",
@@ -447,7 +441,7 @@ ${jsonData}`;
       })),
       fietsers:groepen.filter(g=>g.type==="fiets").map(g=>({
         label:g.label,begel:getBegel(g.id)?.naam||"",
-        tijden:[...new Set(g.kids.map(k=>k.tijd))].sort().map(t=>({tijd:t,namen:g.kids.filter(k=>k.tijd===t).map(k=>kortNaam(k.naam)+(k.vervoer==="zelf"?" (Z)":"")).join(", ")}))
+        tijden:[...new Set(g.kids.map(k=>k.tijd))].sort().map(t=>({tijd:t,namen:g.kids.filter(k=>k.tijd===t).map(k=>kortNaam(k.naam)+(k.vervoer==="zelfF"?" (Z)":"")).join(", ")}))
       })),
       activiteiten:activiteiten.filter(a=>!isUit(a.id)).map(act=>{
         const brId=actBegel[dag]?.["brenger_"+act.id];
@@ -502,7 +496,7 @@ ${jsonData}`;
             <div style={{display:"flex",flexDirection:"column",gap:6,marginBottom:16}}>
               {rittenRaw.map(rit=>(
                 <button key={rit.id} onClick={()=>{
-                  setBusOverrides(p=>({...p,[dag]:{...(p[dag]||{}),[verplaatsKind.kindId]:rit.label}}));
+                  setBusOverrides(p=>({...p,[dag]:{...(p[dag]||{}),[verplaatsKind.kindId]:rit.id}}));
                   setVerplaatsKind(null);
                 }} style={{background:rit.kleur,color:"#fff",border:"none",borderRadius:7,padding:"8px 12px",
                   cursor:"pointer",fontFamily:"inherit",fontSize:13,textAlign:"left",fontWeight:"bold"}}>
@@ -594,13 +588,13 @@ ${jsonData}`;
                     style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:7,padding:8,fontFamily:"inherit",fontSize:12,resize:"none",boxSizing:"border-box"}}/>
                   <div style={{fontSize:10,color:"#9ca3af",marginTop:3}}>blauw = bus · zwart = lopen · rood = fietsen</div>
                   {(()=>{
-                    const fs=[...new Set(kids.filter(k=>["fiets","zelf"].includes(k.vervoer)).map(k=>k.afk))].sort();
+                    const fs=[...new Set(kids.filter(k=>["fiets","zelfF"].includes(k.vervoer)).map(k=>k.afk))].sort();
                     if(!fs.length)return null;
                     return(
                       <div style={{marginTop:8,border:"1px solid #e5e7eb",borderRadius:7,overflow:"hidden"}}>
                         <div style={{background:"#f9fafb",padding:"4px 10px",fontSize:10,fontWeight:"bold",color:"#6b7280",borderBottom:"1px solid #e5e7eb",textTransform:"uppercase",letterSpacing:1}}>Fietsen neerzetten</div>
                         {fs.map(school=>{
-                          const n=kids.filter(k=>["fiets","zelf","zelfF"].includes(k.vervoer)&&k.afk===school).length;
+                          const n=kids.filter(k=>["fiets","zelfF"].includes(k.vervoer)&&k.afk===school).length;
                           const handmatig=fietsen[dag]?.[school];
                           return(
                             <div key={school} style={{display:"flex",alignItems:"center",gap:8,padding:"4px 10px",borderBottom:"1px solid #f3f4f6"}}>
@@ -656,14 +650,14 @@ ${jsonData}`;
                     <div style={{fontWeight:"bold",fontSize:11,color:"#6b7280",marginBottom:6,textTransform:"uppercase",letterSpacing:1}}>PDF genereren</div>
                     <button onClick={genereerPDF} disabled={pdfLaden}
                       style={{width:"100%",background:pdfLaden?"#9ca3af":"#ea580c",border:"none",color:"#fff",padding:"8px 14px",borderRadius:7,cursor:pdfLaden?"not-allowed":"pointer",fontFamily:"inherit",fontWeight:"bold",fontSize:12,marginBottom:6,display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
-                      {pdfLaden?<><span style={{display:"inline-block",width:12,height:12,border:"2px solid #fff",borderTopColor:"transparent",borderRadius:"50%",animation:"spin 0.8s linear infinite"}}/> PDF genereren...</>:"📄 Genereer PDF"}
+                      {pdfLaden?<><span style={{display:"inline-block",width:12,height:12,border:"2px solid #fff",borderTopColor:"transparent",borderRadius:"50%",animation:"spin 0.8s linear infinite"}}/> Data klaarzetten...</>:"📄 Genereer PDF-data (JSON)"}
                     </button>
                     <style>{"@keyframes spin{to{transform:rotate(360deg)}}"}</style>
                     {pdfKlaar&&exportData&&(
                       <div style={{background:"#f0fdf4",border:"1px solid #16a34a",borderRadius:7,padding:8}}>
-                        <div style={{fontSize:10,color:"#15803d",fontWeight:"bold",marginBottom:4}}>✓ Code klaar! Kopieer en voer uit in Claude:</div>
+                        <div style={{fontSize:10,color:"#15803d",fontWeight:"bold",marginBottom:4}}>✓ JSON klaar! Kopieer en plak in het PDF-Claude-project:</div>
                         <textarea readOnly rows={3} value={exportData}
-                          onClick={e=>{e.target.select();try{document.execCommand("copy");alert("✓ Gekopieerd! Plak in Claude chat en vraag om uit te voeren.");}catch(err){}}}
+                          onClick={e=>{e.target.select();try{document.execCommand("copy");alert("✓ Gekopieerd! Plak in het vaste PDF-Claude-project.");}catch(err){}}}
                           style={{width:"100%",fontSize:9,border:"1px solid #bbf7d0",borderRadius:5,padding:6,fontFamily:"monospace",background:"#fff",boxSizing:"border-box",cursor:"pointer",resize:"none"}}/>
                       </div>
                     )}
